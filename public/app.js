@@ -8,50 +8,25 @@ const EGA16 = [
   "#ff5555", "#ff55ff", "#ffff55", "#ffffff",
 ];
 
+// Authentic surface types from PLSET-OV.c & playtest/sf2/planets.py:
+// 1=Gas Giant, 2=Ocean, 3=Frozen, 4=Molten, 5=Rocky
 const SURFACE_COLORS = {
-  1: "#ff5555", // Molten
-  2: "#aa5500", // Rocky
-  3: "#5555ff", // Water
-  4: "#55ffff", // Frozen
-  5: "#ffff55", // Gas Giant
+  1: "#ff9200", // Gas Giant
+  2: "#5555ff", // Ocean
+  3: "#55ffff", // Frozen
+  4: "#ff5555", // Molten
+  5: "#aa5500", // Rocky
 };
+
+const TEMP_NAMES = ["SUBFREEZING", "ARCTIC", "TEMPERATE", "TROPICAL", "SEARING", "INFERNO"];
+const DENSITY_NAMES = ["NONE", "VERY THIN", "THIN", "MODERATE", "THICK", "VERY THICK"];
+const WEATHER_NAMES = ["NONE", "CALM", "MODERATE", "VIOLENT", "VERY VIOLENT"];
 
 const ROUTE_COLORS = [
   "#55ffff", "#ffff55", "#ff55ff", "#55ff55", "#ff5555", "#5555ff",
 ];
 
-const SF1_ORIGINATOR_NAMES = {
-  0: "INDEPENDENT / UNKNOWN",
-  1: "ARTH / INTERSTEL",
-  2: "VELOX",
-  3: "THRYNN",
-  4: "ELOWAN",
-  5: "GAZURTOID",
-  6: "SPEMIN",
-  7: "UHLEK",
-  8: "MECHANS",
-  9: "MINSTRELS",
-  10: "MYSTERIONS",
-};
-
-const SF2_ORIGINATOR_NAMES = {
-  0: "INDEPENDENT",
-  1: "ARTH / INTERSTEL",
-  2: "VELOX",
-  3: "THRYNN",
-  4: "ELOWAN",
-  5: "GAZURTOID",
-  6: "SPEMIN",
-  7: "UMANU",
-  8: "MECHANS",
-  9: "MINSTRELS",
-  10: "G'NUNK",
-  11: "DWEENLE",
-  12: "KHER",
-  13: "TEEELVEES",
-  14: "LEGHK",
-  15: "UHL",
-};
+const SINGULARITY_POS = { x: 244, y: 149 };
 
 const state = {
   game: 1,
@@ -59,10 +34,14 @@ const state = {
   era: "present", // "present" | "past" (SF2)
   data: { 1: null, 2: null },
   selectedSystem: null,
+  selectedSingularity: false,
   selectedPlanetOrbit: null,
   hoveredSystem: null,
+  hoveredSingularity: false,
   highlightIds: new Set(),
   focusedRoute: null,
+  sysRuinsOnly: false,
+  sysColonyOnly: false,
   layers: {
     grid: true,
     nebulae: true,
@@ -111,6 +90,17 @@ function traderName(data, idx) {
   return t ? t.name : `TRADER #${idx}`;
 }
 
+function creatureById(data, id) {
+  if (!id || !data.creatures) return null;
+  return data.creatures.find((c) => c.idx === id) || null;
+}
+
+function isLandmarkVisible(lm) {
+  if (lm.spoiler && !state.spoilers) return false;
+  if (state.game === 2 && lm.era && lm.era !== "both" && lm.era !== state.era) return false;
+  return true;
+}
+
 function visibleSystems(data) {
   if (data.game === 1) return data.systems;
   return data.systems.filter((s) => {
@@ -142,6 +132,8 @@ async function init() {
 function selectGame(g) {
   state.game = g;
   state.hoveredSystem = null;
+  state.hoveredSingularity = false;
+  state.selectedSingularity = false;
   state.highlightIds.clear();
   state.focusedRoute = null;
   state.era = "present";
@@ -163,14 +155,16 @@ function selectGame(g) {
   $("strip-game-status").textContent = `${data.title} (${data.year})`;
   $("strip-counts").textContent = `SYSTEMS: ${data.systems.length} | PLANETS: ${totalPlanets} | VESSELS: ${data.vessels.length}`;
 
-  // Select Arth (125, 100) or the nearest system to Starport by default
-  const arth =
-    data.systems.find((s) => s.x === 125 && s.y === 100) ||
+  // Select home Starport system: SF1 Arth (125, 100), SF2 Starport (35, 73)
+  const homeX = g === 1 ? 125 : 35;
+  const homeY = g === 1 ? 100 : 73;
+  const home =
+    data.systems.find((s) => s.x === homeX && s.y === homeY) ||
     data.systems.reduce((best, s) =>
-      Math.hypot(s.x - 125, s.y - 100) < Math.hypot(best.x - 125, best.y - 100) ? s : best
+      Math.hypot(s.x - homeX, s.y - homeY) < Math.hypot(best.x - homeX, best.y - homeY) ? s : best
     );
   resetView();
-  selectSystem(arth, 1);
+  selectSystem(home, 1);
 
   renderSystemsTable();
   renderRacesAndVessels();
@@ -237,6 +231,7 @@ function setupControls() {
     const isPast = state.era === "past";
     $("tog-era").setAttribute("aria-pressed", String(isPast));
     $("tog-era").textContent = isPast ? "ERA: PAST" : "ERA: PRESENT";
+    renderSensorDeck();
     renderSystemsTable();
     drawStarmap();
   });
@@ -258,6 +253,16 @@ function setupControls() {
   $("sys-search").addEventListener("input", renderSystemsTable);
   $("sys-spectral").addEventListener("change", renderSystemsTable);
   $("sys-surface").addEventListener("change", renderSystemsTable);
+  $("sys-ruins-only").addEventListener("click", () => {
+    state.sysRuinsOnly = !state.sysRuinsOnly;
+    $("sys-ruins-only").setAttribute("aria-pressed", String(state.sysRuinsOnly));
+    renderSystemsTable();
+  });
+  $("sys-colony-only").addEventListener("click", () => {
+    state.sysColonyOnly = !state.sysColonyOnly;
+    $("sys-colony-only").setAttribute("aria-pressed", String(state.sysColonyOnly));
+    renderSystemsTable();
+  });
 }
 
 function setupTabs() {
@@ -295,7 +300,6 @@ function setupTabs() {
     });
   });
 
-  // Sync tab state when browser find-in-page reveals a hidden="until-found" panel
   panels.forEach((panel, i) => {
     panel.addEventListener("beforematch", () => activate(tabs[i]));
   });
@@ -307,7 +311,6 @@ function setupDialogs() {
   const credits = $("credits-dialog");
   $("btn-credits").addEventListener("click", () => credits.showModal());
 
-  // Progressive enhancement fallback for light-dismiss when <dialog closedby="any"> is unsupported (Safari)
   if (!("closedBy" in HTMLDialogElement.prototype)) {
     const outside = (e, dlg) => {
       const r = dlg.getBoundingClientRect();
@@ -374,6 +377,50 @@ function clampView() {
   state.view.cy = Math.max(halfY, Math.min(220 - halfY, state.view.cy));
 }
 
+// Draw SF2's iconic multi-ring concentric Singularity / Time Anomaly icon (W9646)
+function drawSingularityIcon(ctx, px, py, dotR) {
+  const baseR = Math.max(8, dotR * 2.2);
+  const ringColors = ["#5555ff", "#ff55ff", "#55ffff", "#ffff55", "#ffffff"];
+
+  ctx.save();
+  // Dark outer backing so it stands out sharply over grid lines
+  ctx.fillStyle = "#000000";
+  ctx.beginPath();
+  ctx.arc(px, py, baseR + 3, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Diagonal anomaly flare rays
+  ctx.strokeStyle = "#ff55ff";
+  ctx.lineWidth = 1.5;
+  const ray = baseR + 5;
+  ctx.beginPath();
+  ctx.moveTo(px - ray, py); ctx.lineTo(px + ray, py);
+  ctx.moveTo(px, py - ray); ctx.lineTo(px, py + ray);
+  const d = ray * 0.72;
+  ctx.moveTo(px - d, py - d); ctx.lineTo(px + d, py + d);
+  ctx.moveTo(px - d, py + d); ctx.lineTo(px + d, py - d);
+  ctx.stroke();
+
+  // Concentric multi-color rings (inspired by starflt2 W9646)
+  for (let i = 0; i < ringColors.length; i++) {
+    const r = baseR * (1 - i * 0.19);
+    ctx.strokeStyle = ringColors[i];
+    ctx.lineWidth = 1.75;
+    ctx.beginPath();
+    ctx.arc(px, py, Math.max(1.5, r), 0, Math.PI * 2);
+    ctx.stroke();
+  }
+
+  // Dark singularity event-horizon core with bright white pinpoint
+  ctx.fillStyle = "#000000";
+  ctx.beginPath();
+  ctx.arc(px, py, Math.max(2, baseR * 0.28), 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = "#ffffff";
+  ctx.fillRect(Math.round(px) - 1, Math.round(py) - 1, 2, 2);
+  ctx.restore();
+}
+
 function drawStarmap() {
   const data = activeData();
   if (!data) return;
@@ -385,11 +432,9 @@ function drawStarmap() {
   const ph = H - PAD_T - PAD_B;
   const scaleX = (pw / 250) * state.view.zoom;
 
-  // Base background (SF2 matches official grey-black starmap, SF1 deep pitch black)
   ctx.fillStyle = data.game === 2 ? "#1c1c20" : "#000000";
   ctx.fillRect(0, 0, W, H);
 
-  // Clip map interior
   ctx.save();
   ctx.beginPath();
   ctx.rect(PAD_L, PAD_T, pw, ph);
@@ -502,7 +547,34 @@ function drawStarmap() {
       ctx.strokeRect(px - dotR - 4, py - dotR - 4, (dotR + 4) * 2, (dotR + 4) * 2);
     }
 
-    // Black outline + spectral core (authentic Starflight map dot)
+    // SF2 Starport (35, 73): iconic purple/magenta star!
+    if (data.game === 2 && s.isStarport) {
+      ctx.strokeStyle = "#aa00aa";
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(px, py, dotR + 4, 0, Math.PI * 2);
+      ctx.stroke();
+
+      ctx.strokeStyle = "#ff55ff";
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(px - 11, py); ctx.lineTo(px + 11, py);
+      ctx.moveTo(px, py - 11); ctx.lineTo(px, py + 11);
+      ctx.stroke();
+
+      ctx.fillStyle = "#000000";
+      ctx.beginPath();
+      ctx.arc(px, py, dotR + 2, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = "#ff55ff";
+      ctx.beginPath();
+      ctx.arc(px, py, dotR + 0.8, 0, Math.PI * 2);
+      ctx.fill();
+      continue;
+    }
+
+    // Black outline + spectral core
     ctx.fillStyle = "#000000";
     ctx.beginPath();
     ctx.arc(px, py, dotR + 1.4, 0, Math.PI * 2);
@@ -513,8 +585,8 @@ function drawStarmap() {
     ctx.arc(px, py, dotR, 0, Math.PI * 2);
     ctx.fill();
 
-    // Subtle white cross reticle for Arth or trader worlds
-    if (s.x === 125 && s.y === 100) {
+    // SF1 Arth Starport cyan cross reticle
+    if (data.game === 1 && s.x === 125 && s.y === 100) {
       ctx.strokeStyle = "#55ffff";
       ctx.lineWidth = 1.5;
       ctx.beginPath();
@@ -524,34 +596,50 @@ function drawStarmap() {
     }
   }
 
-  // 6. Landmarks
+  // 5b. SF2 Singularity (Time Anomaly) at (244, 149)
+  if (data.game === 2) {
+    const [spx, spy] = gameToCanvas(SINGULARITY_POS.x, SINGULARITY_POS.y, W, H);
+    drawSingularityIcon(ctx, spx, spy, dotR);
+  }
+
+  // 6. Landmarks (era-filtered for SF2 & viewport-culled when zoomed!)
   if (state.layers.landmarks) {
     ctx.save();
     ctx.font = '12px "Starflight", monospace';
     ctx.textAlign = "left";
     ctx.textBaseline = "middle";
     for (const lm of data.landmarks) {
-      if (lm.spoiler && !state.spoilers) continue;
+      if (!isLandmarkVisible(lm)) continue;
       const [px, py] = gameToCanvas(lm.x, lm.y, W, H);
+      if (px < PAD_L - 8 || px > PAD_L + pw + 8 || py < PAD_T - 8 || py > PAD_T + ph + 8) continue;
       const tw = ctx.measureText(lm.name).width;
       const boxW = tw + 8;
-      let bx = px + 9;
-      if (bx + boxW > PAD_L + pw - 2) bx = px - boxW - 9;
+      const offset = lm.isSingularity ? 14 : 9;
+      let bx = px + offset;
+      if (bx + boxW > PAD_L + pw - 2) bx = px - boxW - offset;
       bx = Math.max(PAD_L + 2, bx);
-      const by = Math.max(PAD_T + 2, Math.min(PAD_T + ph - 18, py - 8));
+      const yShift = lm.name === "GORZEK" ? -20 : -8;
+      const by = Math.max(PAD_T + 2, Math.min(PAD_T + ph - 18, py + yShift));
       ctx.fillStyle = "rgba(0,0,0,0.88)";
       ctx.fillRect(bx, by, boxW, 16);
-      ctx.strokeStyle = lm.spoiler ? "#ff5555" : "#55ffff";
+      const borderCol = lm.isStarport || lm.isSingularity ? "#ff55ff" : (lm.spoiler ? "#ff5555" : "#55ffff");
+      const textCol = lm.isStarport || lm.isSingularity ? "#ff55ff" : (lm.spoiler ? "#ffff55" : "#55ffff");
+      ctx.strokeStyle = borderCol;
       ctx.lineWidth = 1;
       ctx.strokeRect(bx, by, boxW, 16);
-      ctx.fillStyle = lm.spoiler ? "#ffff55" : "#55ffff";
+      ctx.fillStyle = textCol;
       ctx.fillText(lm.name, bx + 4, by + 9);
     }
     ctx.restore();
   }
 
   // 7. Hovered reticle
-  if (state.hoveredSystem) {
+  if (state.hoveredSingularity && data.game === 2) {
+    const [px, py] = gameToCanvas(SINGULARITY_POS.x, SINGULARITY_POS.y, W, H);
+    ctx.strokeStyle = "#55ffff";
+    ctx.lineWidth = 1.5;
+    ctx.strokeRect(px - 14, py - 14, 28, 28);
+  } else if (state.hoveredSystem) {
     const [px, py] = gameToCanvas(state.hoveredSystem.x, state.hoveredSystem.y, W, H);
     ctx.strokeStyle = "#55ffff";
     ctx.lineWidth = 1.5;
@@ -559,18 +647,12 @@ function drawStarmap() {
   }
 
   // 8. Selected target lock reticle
-  if (state.selectedSystem) {
+  if (state.selectedSingularity && data.game === 2) {
+    const [px, py] = gameToCanvas(SINGULARITY_POS.x, SINGULARITY_POS.y, W, H);
+    drawLockBrackets(ctx, px, py, 16);
+  } else if (state.selectedSystem) {
     const [px, py] = gameToCanvas(state.selectedSystem.x, state.selectedSystem.y, W, H);
-    ctx.strokeStyle = "#ffff55";
-    ctx.lineWidth = 2;
-    const r = 12;
-    ctx.beginPath();
-    // 4 corner brackets
-    ctx.moveTo(px - r, py - r + 5); ctx.lineTo(px - r, py - r); ctx.lineTo(px - r + 5, py - r);
-    ctx.moveTo(px + r - 5, py - r); ctx.lineTo(px + r, py - r); ctx.lineTo(px + r, py - r + 5);
-    ctx.moveTo(px - r, py + r - 5); ctx.lineTo(px - r, py + r); ctx.lineTo(px - r + 5, py + r);
-    ctx.moveTo(px + r - 5, py + r); ctx.lineTo(px + r, py + r); ctx.lineTo(px + r, py + r - 5);
-    ctx.stroke();
+    drawLockBrackets(ctx, px, py, 12);
   }
 
   ctx.restore();
@@ -598,10 +680,24 @@ function drawStarmap() {
   }
   ctx.restore();
 
-  // Crisp inner border
   ctx.strokeStyle = "#00aaaa";
   ctx.lineWidth = 2;
   ctx.strokeRect(PAD_L, PAD_T, pw, ph);
+}
+
+function drawLockBrackets(ctx, px, py, r) {
+  ctx.strokeStyle = "#ffff55";
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(px - r, py - r + 5); ctx.lineTo(px - r, py - r); ctx.lineTo(px - r + 5, py - r);
+  ctx.moveTo(px + r - 5, py - r); ctx.lineTo(px + r, py - r); ctx.lineTo(px + r, py - r + 5);
+  ctx.moveTo(px - r, py + r - 5); ctx.lineTo(px - r, py + r); ctx.lineTo(px - r + 5, py + r);
+  ctx.moveTo(px + r - 5, py + r); ctx.lineTo(px + r, py + r); ctx.lineTo(px + r, py + r - 5);
+  ctx.stroke();
+}
+
+function isNearSingularity(gx, gy) {
+  return state.game === 2 && Math.hypot(gx - SINGULARITY_POS.x, gy - SINGULARITY_POS.y) < 9 / state.view.zoom;
 }
 
 function findNearestSystem(gx, gy) {
@@ -667,10 +763,14 @@ function setupCanvasEvents() {
     const cy = Math.max(0, Math.min(220, Math.round(gy)));
     $("tel-coords").textContent = `CURSOR X:${String(cx).padStart(3, "0")} Y:${String(cy).padStart(3, "0")}`;
 
-    const near = findNearestSystem(gx, gy);
-    if (near !== state.hoveredSystem) {
+    const nearSing = isNearSingularity(gx, gy);
+    const near = nearSing ? null : findNearestSystem(gx, gy);
+    if (nearSing !== state.hoveredSingularity || near !== state.hoveredSystem) {
+      state.hoveredSingularity = nearSing;
       state.hoveredSystem = near;
-      if (near) {
+      if (nearSing) {
+        $("tel-hover").textContent = "SCAN: SINGULARITY (244, 149) — TEMPORAL ANOMALY";
+      } else if (near) {
         updateLockReadout(near, "SCAN");
       } else {
         updateLockReadout(state.selectedSystem, "LOCK");
@@ -685,6 +785,11 @@ function setupCanvasEvents() {
     if (!moved) {
       const [px, py] = toCanvasCoords(e);
       const [gx, gy] = canvasToGame(px, py, canvas.width, canvas.height);
+      if (isNearSingularity(gx, gy)) {
+        selectSingularity();
+        drawStarmap();
+        return;
+      }
       const near = findNearestSystem(gx, gy);
       if (near) {
         selectSystem(near);
@@ -701,7 +806,6 @@ function setupCanvasEvents() {
     const nextZoom = Math.max(1, Math.min(6, state.view.zoom * factor));
     if (nextZoom === state.view.zoom) return;
     state.view.zoom = nextZoom;
-    // Keep cursor anchored
     const pw = canvas.width - PAD_L - PAD_R;
     const ph = canvas.height - PAD_T - PAD_B;
     const spanX = 250 / nextZoom;
@@ -735,7 +839,18 @@ function locateOnMap(raw) {
     return;
   }
 
-  // Coordinate pair: "125,100" or "125 100"
+  if (data.game === 2 && (q.includes("SINGULAR") || q.includes("ANOMAL"))) {
+    window._activateTab("tab-starmap");
+    state.view.zoom = Math.max(state.view.zoom, 2.2);
+    state.view.cx = SINGULARITY_POS.x;
+    state.view.cy = SINGULARITY_POS.y;
+    clampView();
+    updateZoomReadout();
+    selectSingularity();
+    drawStarmap();
+    return;
+  }
+
   const cm = q.match(/^(\d{1,3})[\s,]+(\d{1,3})$/);
   if (cm) {
     const tx = parseInt(cm[1], 10);
@@ -752,32 +867,27 @@ function locateOnMap(raw) {
     return;
   }
 
-  // Landmark match
-  const lm = data.landmarks.find((l) => (!l.spoiler || state.spoilers) && l.name.toUpperCase().includes(q));
+  const lm = data.landmarks.find((l) => isLandmarkVisible(l) && l.name.toUpperCase().includes(q));
   if (lm) {
+    if (lm.isSingularity) {
+      locateOnMap("SINGULARITY");
+      return;
+    }
     const s = data.systems.find((sys) => sys.x === lm.x && sys.y === lm.y);
     if (s) {
       state.highlightIds.add(s.id);
       focusSystem(s, lm.orbit);
-    } else {
-      window._activateTab("tab-starmap");
-      state.view.zoom = Math.max(state.view.zoom, 2.2);
-      state.view.cx = lm.x;
-      state.view.cy = lm.y;
-      clampView();
-      updateZoomReadout();
-      drawStarmap();
     }
     return;
   }
 
-  // Search systems by spectral class, mineral, surface, or SF2 trader name
   const hits = [];
   for (const s of visibleSystems(data)) {
     const match =
       s.spectral === q ||
       s.planets.some((p) =>
         p.surface.toUpperCase().includes(q) ||
+        (p.ruins || []).some((r) => r.toUpperCase().includes(q)) ||
         p.elements.some((e) => elementName(data, e).toUpperCase().includes(q)) ||
         (data.game === 2 && p.trader && traderName(data, p.trader).toUpperCase().includes(q))
       );
@@ -809,12 +919,43 @@ function focusSystem(sys, orbit = null) {
 // --------------------------------------------------------------- Sensor Deck
 
 function updateLockReadout(sys, prefix = "LOCK") {
+  if (state.selectedSingularity && prefix === "LOCK") {
+    $("tel-hover").textContent = "LOCK: SINGULARITY (244, 149) — TEMPORAL ANOMALY";
+    return;
+  }
   $("tel-hover").textContent = sys
-    ? `${prefix}: ${sys.spectral}-CLASS (${sys.x}, ${sys.y}) — ${sys.planets.length} PLANET${sys.planets.length === 1 ? "" : "S"}`
+    ? `${prefix}: ${sys.isStarport ? "STARPORT" : `${sys.spectral}-CLASS`} (${sys.x}, ${sys.y}) — ${sys.planets.length} PLANET${sys.planets.length === 1 ? "" : "S"}`
     : "HOVER A STAR TO SCAN";
 }
 
+function selectSingularity() {
+  state.selectedSingularity = true;
+  state.selectedSystem = null;
+  state.selectedPlanetOrbit = null;
+  updateLockReadout(null, "LOCK");
+  $("sensor-title").textContent = "SINGULARITY (TIME ANOMALY)";
+  $("sensor-id").textContent = "EYE 0x3C";
+  $("sensor-body").innerHTML = `
+    <dl class="kv-grid">
+      <dt>COORDINATES</dt><dd>X:244 Y:149</dd>
+      <dt>PHENOMENON</dt><dd style="color:#ff55ff">TEMPORAL SINGULARITY</dd>
+      <dt>REQUIREMENT</dt><dd>RAISE SHIELDS + ~60 SHYNEUM TO ENTER PAST</dd>
+    </dl>
+    <p class="quote-box">A VIOLENT SPACETIME VORTEX AT THE RIM OF THE GALAXY CONNECTING THE PRESENT ERA TO THE PAST BEFORE THE CLOUD NEBULA.</p>
+    <div class="tag-row">
+      <button type="button" class="bezel-btn sm" id="btn-toggle-era-from-eye">
+        SWITCH TO ${state.era === "present" ? "PAST ERA" : "PRESENT ERA"}
+      </button>
+    </div>
+  `;
+  $("planet-title").textContent = "ANOMALY READOUT";
+  $("planet-orbit-tag").textContent = "NON-STELLAR";
+  $("planet-body").innerHTML = `<p class="dim">NO PLANETARY BODIES IN ORBIT. TOGGLE ERA ABOVE TO COMPARE THE GALAXY BEFORE AND AFTER THE CLOUD NEBULA.</p>`;
+  $("btn-toggle-era-from-eye").addEventListener("click", () => $("tog-era").click());
+}
+
 function selectSystem(sys, preferredOrbit = null) {
+  state.selectedSingularity = false;
   state.selectedSystem = sys;
   if (!sys || !sys.planets.length) {
     state.selectedPlanetOrbit = null;
@@ -828,11 +969,15 @@ function selectSystem(sys, preferredOrbit = null) {
 }
 
 function renderSensorDeck() {
+  if (state.selectedSingularity) {
+    selectSingularity();
+    return;
+  }
   const data = activeData();
   const s = state.selectedSystem;
   if (!s) return;
 
-  const landmark = data.landmarks.find((l) => l.x === s.x && l.y === s.y && (!l.spoiler || state.spoilers));
+  const landmark = data.landmarks.find((l) => l.x === s.x && l.y === s.y && isLandmarkVisible(l));
   $("sensor-title").textContent = landmark ? landmark.name : `SECTOR (${s.x}, ${s.y})`;
   $("sensor-id").textContent = s.id;
 
@@ -845,15 +990,16 @@ function renderSensorDeck() {
       : `<span class="dim">(CLASSIFIED — ENABLE OVERRIDE)</span>`;
     extraRows = `<dt>FLARE STATUS</dt><dd>${flareText}</dd>`;
   } else {
-    const status = !s.present
-      ? `<span class="hl">PAST ERA ONLY</span>`
-      : s.charted
-        ? `<span class="good">OUTSIDE NEBULA (CHARTED)</span>`
-        : `<span class="warn">INSIDE CLOUD NEBULA</span>`;
+    const status = s.isStarport
+      ? `<span style="color:#ff55ff">INTERSTEL STARPORT (HOME BASE)</span>`
+      : !s.present
+        ? `<span class="hl">PAST ERA ONLY</span>`
+        : s.charted
+          ? `<span class="good">OUTSIDE NEBULA (CHARTED)</span>`
+          : `<span class="warn">INSIDE CLOUD NEBULA</span>`;
     extraRows = `<dt>CHART STATUS</dt><dd>${status}</dd>`;
   }
 
-  // Build 8-orbit interactive schematic
   const byOrbit = Object.fromEntries(s.planets.map((p) => [p.orbit, p]));
   let orbitsHtml = `<div class="orbit-star" style="color:${s.color}" title="${esc(s.spectralName)}">${esc(s.spectral)}</div>`;
   for (let o = 1; o <= 8; o++) {
@@ -893,6 +1039,30 @@ function renderSensorDeck() {
   renderPlanetPanel();
 }
 
+function buildBioTooltipHtml(data, p) {
+  if (data.game === 2 && p.bio_ids && p.bio_ids.length) {
+    const items = p.bio_ids.map((cid) => {
+      const c = creatureById(data, cid);
+      if (!c) return `<li>CREATURE #${cid}</li>`;
+      const iconHtml = c.icon_src
+        ? `<img src="${esc(c.icon_src)}" alt="" class="bio-mini-icon">`
+        : "";
+      return `<li>${iconHtml}<span>${esc(c.name)} <span class="dim">(${c.value} SP)</span></span></li>`;
+    }).join("");
+    return `
+      <div class="tooltip-title">DETECTED LIFEFORMS (ECO #${p.ecosystem})</div>
+      <ul class="bio-tooltip-list">${items}</ul>
+    `;
+  }
+  if (p.bio_list && p.bio_list.length) {
+    return `
+      <div class="tooltip-title">BIOSPHERE ANALYSIS</div>
+      <ul class="bio-tooltip-list">${p.bio_list.map((b) => `<li>${esc(b)}</li>`).join("")}</ul>
+    `;
+  }
+  return "";
+}
+
 function renderPlanetPanel() {
   const data = activeData();
   const s = state.selectedSystem;
@@ -907,20 +1077,61 @@ function renderPlanetPanel() {
   $("planet-title").textContent = `ORBIT ${p.orbit} — ${p.surface.toUpperCase()}`;
   $("planet-orbit-tag").textContent = `SPECIES #${p.species}`;
 
-  const elems = p.elements.map((e) => elementName(data, e)).filter(Boolean);
+  const elems = [...new Set(p.elements.map((e) => elementName(data, e)).filter(Boolean))];
+  const cur = data.currency || "SP";
   const tags = [];
-  if (p.surftype === 5) tags.push(`<span class="ega-tag yellow">GAS GIANT (UNLANDABLE)</span>`);
-  else tags.push(`<span class="ega-tag green">LANDABLE</span>`);
-  if (p.bioseed || p.ecosystem) tags.push(`<span class="ega-tag green">BIOSIGNATURES</span>`);
-  if (state.spoilers && p.ancientruins) tags.push(`<span class="ega-tag red">ANCIENT RUINS (${p.ancientruins})</span>`);
-  if (state.spoilers && p.recentruins) tags.push(`<span class="ega-tag yellow">RECENT RUINS (${p.recentruins})</span>`);
-  if (state.spoilers && p.leghkruins) tags.push(`<span class="ega-tag red">LEGHK RUINS (${p.leghkruins})</span>`);
+
+  if (p.surftype === 1) {
+    tags.push(`<span class="ega-tag yellow">GAS GIANT (UNLANDABLE)</span>`);
+  } else {
+    tags.push(`<span class="ega-tag green">LANDABLE</span>`);
+  }
+
+  // COLONIZEABLE tag with hover/focus payout tooltip!
+  if (p.colonizable) {
+    const payoutStr = `${p.colony_payout.toLocaleString()} ${cur}`;
+    const rating = p.colony_optimal ? "OPTIMAL COLONY WORLD" : "SUITABLE FOR COLONIZATION";
+    tags.push(`
+      <span class="ega-tag yellow has-tooltip" tabindex="0" title="STARPORT PAYOUT: ${payoutStr} (${rating})">
+        COLONIZEABLE
+        <span class="ega-tooltip" role="tooltip">
+          <div class="tooltip-title">STARPORT EVALUATION</div>
+          <div>PAYOUT: <strong class="hl">${payoutStr}</strong></div>
+          <div class="good">${rating}</div>
+        </span>
+      </span>`);
+  }
+
+  // BIOSIGNATURES tag with hover/focus list of bio!
+  const hasBio = (data.game === 2 && p.bio_ids && p.bio_ids.length > 0) || (data.game === 1 && (p.lseed || p.bioseed));
+  if (hasBio) {
+    const bioTip = buildBioTooltipHtml(data, p);
+    const bioTitle = data.game === 2
+      ? p.bio_ids.map((cid) => (creatureById(data, cid)?.name || `#${cid}`)).join(", ")
+      : (p.bio_list || []).join(" / ");
+    tags.push(`
+      <span class="ega-tag green has-tooltip" tabindex="0" title="${esc(bioTitle)}">
+        BIOSIGNATURES
+        <span class="ega-tooltip" role="tooltip">${bioTip}</span>
+      </span>`);
+  }
+
+  // Distinct tag for EACH ruin type found on the planet!
+  for (const r of (p.ruins || [])) {
+    const cls = r.includes("LEGHK") || r.includes("HALLS") ? "magenta" : (r.includes("LOWAR") || r.includes("RECENT") ? "yellow" : "red");
+    tags.push(`<span class="ega-tag ${cls}">${esc(r)}</span>`);
+  }
 
   let traderRow = "";
   if (data.game === 2 && p.trader) {
     const tn = traderName(data, p.trader);
-    traderRow = `<dt>TRADER POST</dt><dd><button type="button" class="bezel-btn sm" id="btn-jump-trader">${esc(tn)}</button></dd>`;
+    traderRow = `<dt>CIVILIZATION</dt><dd><button type="button" class="bezel-btn sm" id="btn-jump-trader">${esc(tn)}</button></dd>`;
   }
+
+  const coldLbl = TEMP_NAMES[p.coldest] || String(p.coldest);
+  const warmLbl = TEMP_NAMES[p.warmest] || String(p.warmest);
+  const densLbl = DENSITY_NAMES[p.atmodensity] || String(p.atmodensity);
+  const wthLbl = WEATHER_NAMES[p.weather] || String(p.weather ?? 0);
 
   $("planet-body").innerHTML = `
     <div class="planet-visuals">
@@ -929,10 +1140,10 @@ function renderPlanetPanel() {
     </div>
     <dl class="kv-grid">
       <dt>SURFACE</dt><dd>${esc(p.surface)} (TYPE ${p.surftype})</dd>
-      <dt>MASS</dt><dd>${p.mass ? `${(p.mass / 100).toFixed(2)} EARTHS (CLASS ${p.massclass})` : `CLASS ${p.massclass}`}</dd>
-      <dt>TEMP BAND</dt><dd>${p.coldest} .. ${p.warmest}</dd>
-      <dt>ATMOSPHERE</dt><dd>DENSITY ${p.atmodensity} / ACTIVITY ${p.atmoactivity}</dd>
-      <dt>MINERALS</dt><dd>${elems.length ? esc(elems.join(", ")) : '<span class="dim">NONE / UNSCANNED</span>'}</dd>
+      <dt>GRAVITY / MASS</dt><dd>${p.mass ? `${(p.mass / 100).toFixed(2)} G (CLASS ${p.massclass})` : `CLASS ${p.massclass}`}</dd>
+      <dt>TEMP RANGE</dt><dd>${coldLbl} .. ${warmLbl}</dd>
+      <dt>ATMOSPHERE</dt><dd>${densLbl} / WEATHER: ${wthLbl}</dd>
+      <dt>MINERALS</dt><dd>${elems.length ? esc(elems.join(", ")) : '<span class="dim">NONE DETECTED</span>'}</dd>
       <dt>TERRAIN SEED</dt><dd>0x${p.seed.toString(16).padStart(4, "0").toUpperCase()}</dd>
       ${traderRow}
     </dl>
@@ -951,16 +1162,16 @@ function renderPlanetPanel() {
   }
 }
 
-// Deterministic seeded procedural EGA planet terrain & globe using Starflight's real cmap!
+// Deterministic seeded procedural EGA planet terrain & globe using Starflight's REAL EGA cmap_row!
 function drawPlanetArt(planet, cmap) {
-  const pal = (cmap && cmap[planet.surftype]) || (cmap && cmap[0]) || Array.from({ length: 64 }, (_, i) => i % 16);
+  const rowIdx = planet.cmap_row ?? (cmap.length - 1);
+  const pal = (cmap && cmap[rowIdx]) || (cmap && cmap[cmap.length - 1]) || Array.from({ length: 64 }, (_, i) => i % 16);
   let seed = ((planet.seed || 1) * 2654435761) >>> 0;
   const rnd = () => {
     seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
     return seed / 4294967296;
   };
 
-  // Multi-octave periodic value noise on a 96x48 mercator grid
   const W = 96, H = 48;
   const grid = new Float32Array(W * H);
   for (let oct = 0; oct < 4; oct++) {
@@ -983,7 +1194,6 @@ function drawPlanetArt(planet, cmap) {
     }
   }
 
-  // Normalize to 0..63 and map through Starflight's cmap -> EGA16
   let mn = Infinity, mx = -Infinity;
   for (let i = 0; i < grid.length; i++) {
     if (grid[i] < mn) mn = grid[i];
@@ -993,16 +1203,21 @@ function drawPlanetArt(planet, cmap) {
   for (let y = 0; y < H; y++) {
     for (let x = 0; x < W; x++) {
       let v = (grid[y * W + x] - mn) / (mx - mn || 1);
-      if (planet.surftype === 5) {
-        // Gas giant horizontal storm bands
+      if (planet.surftype === 1) {
+        // Gas Giant (surftype 1!) horizontal storm bands
         v = ((Math.sin((y / H) * Math.PI * 7 + v * 2.2) + 1) / 2);
+      } else if (planet.surftype === 2) {
+        // Ocean planet: lower elevation bias so blue seas dominate
+        v = Math.max(0, Math.min(1, v * 0.85));
+      } else if (planet.surftype === 5) {
+        // Rocky planet: avoid white snow peaks (top entries in cmap) so only frozen/high-life get white
+        v = 0.14 + v * 0.68;
       }
       const ci = Math.max(0, Math.min(63, Math.floor(v * 63)));
       colorIdx[y * W + x] = pal[ci] & 0x0f;
     }
   }
 
-  // Draw Mercator strip
   const mc = $("planet-mercator");
   if (mc) {
     const mctx = mc.getContext("2d");
@@ -1014,7 +1229,6 @@ function drawPlanetArt(planet, cmap) {
     }
   }
 
-  // Draw orthographic shaded EGA globe (48x48)
   const gc = $("planet-globe");
   if (gc) {
     const gctx = gc.getContext("2d");
@@ -1028,7 +1242,6 @@ function drawPlanetArt(planet, cmap) {
         const d2 = dx * dx + dy * dy;
         if (d2 > 1) continue;
         const dz = Math.sqrt(1 - d2);
-        // Subtle limb shadow (EGA dithering on dark limb)
         const light = dx * -0.45 + dy * -0.35 + dz * 0.82;
         if (light < 0.16 && ((px + py) & 1) === 0) {
           gctx.fillStyle = "#000000";
@@ -1052,15 +1265,19 @@ function renderSystemsTable() {
   const q = $("sys-search").value.trim().toUpperCase();
   const sp = $("sys-spectral").value;
   const surf = $("sys-surface").value;
+  const cur = data.currency || "SP";
 
   const rows = visibleSystems(data).filter((s) => {
     if (sp && s.spectral !== sp) return false;
     if (surf && !s.planets.some((p) => p.surface === surf)) return false;
+    if (state.sysRuinsOnly && !s.planets.some((p) => p.ruins && p.ruins.length > 0)) return false;
+    if (state.sysColonyOnly && !s.planets.some((p) => p.colonizable)) return false;
     if (!q) return true;
     const coordStr = `${s.x},${s.y}`;
     if (coordStr.includes(q) || s.spectral === q) return true;
     return s.planets.some((p) =>
       p.surface.toUpperCase().includes(q) ||
+      (p.ruins || []).some((r) => r.toUpperCase().includes(q)) ||
       p.elements.some((e) => elementName(data, e).toUpperCase().includes(q)) ||
       (data.game === 2 && p.trader && traderName(data, p.trader).toUpperCase().includes(q))
     );
@@ -1072,21 +1289,32 @@ function renderSystemsTable() {
     const surfs = [...new Set(s.planets.map((p) => p.surface.toUpperCase()))].join(", ") || "NONE";
     const mins = new Set();
     const traders = new Set();
+    const ruins = new Set();
+    let bestPayout = 0;
     for (const p of s.planets) {
       for (const e of p.elements) mins.add(elementName(data, e));
+      for (const r of (p.ruins || [])) ruins.add(r);
       if (data.game === 2 && p.trader) traders.add(traderName(data, p.trader));
+      if (p.colonizable && p.colony_payout > bestPayout) bestPayout = p.colony_payout;
     }
+
+    const ruinsCell = ruins.size
+      ? [...ruins].map((r) => `<span class="ega-tag ${r.includes("LEGHK") || r.includes("HALLS") ? "magenta" : "red"}">${esc(r)}</span>`).join(" ")
+      : '<span class="dim">---</span>';
+
     const notes = [
-      ...[...traders].map((t) => `(TRADER: ${t})`),
-      ...[...mins].slice(0, 4),
+      ...(bestPayout ? [`COLONY: ${bestPayout.toLocaleString()} ${cur}`] : []),
+      ...[...traders].map((t) => `(CIV: ${t})`),
+      ...[...mins].slice(0, 3),
     ].join(", ") || "---";
 
     return `
       <tr data-row-sys="${esc(s.id)}">
         <th scope="row">${String(s.x).padStart(3, "0")}, ${String(s.y).padStart(3, "0")}</th>
-        <td style="color:${s.color}">${esc(s.spectral)}</td>
+        <td style="color:${s.color}">${esc(s.spectral)}${s.isStarport ? " *" : ""}</td>
         <td>${s.planets.length}</td>
         <td>${esc(surfs)}</td>
+        <td>${ruinsCell}</td>
         <td>${esc(notes)}</td>
         <td><button type="button" class="bezel-btn sm" data-jump-sys="${esc(s.id)}">PLOT</button></td>
       </tr>`;
@@ -1146,40 +1374,42 @@ function renderRacesAndVessels() {
         </div>
       </article>`).join("");
 
-    const cpicCards = cpics.map((img) => `
-      <article class="entry-card">
-        <div class="entry-card-head">
-          <span>COMM PORTRAIT #${String(img.idx).padStart(2, "0")}</span>
-          <span class="dim">${img.w}x${img.h}</span>
-        </div>
-        <div class="entry-card-body">
-          <button type="button" class="pixel-art-btn" data-zoom-src="${esc(img.src)}" data-zoom-title="SF2 COMM PORTRAIT #${img.idx}">
-            <img src="${esc(img.src)}" alt="Starflight 2 alien communications portrait ${img.idx}" class="pixel-art" loading="lazy">
-          </button>
-        </div>
-      </article>`).join("");
+    const cpicCards = cpics.map((img) => {
+      const label = img.label || `COMM PORTRAIT #${String(img.idx).padStart(2, "0")}`;
+      return `
+        <article class="entry-card">
+          <div class="entry-card-head">
+            <span>${esc(label)}</span>
+            <span class="dim">#${String(img.idx).padStart(2, "0")} (${img.w}x${img.h})</span>
+          </div>
+          <div class="entry-card-body">
+            <button type="button" class="pixel-art-btn" data-zoom-src="${esc(img.src)}" data-zoom-title="SF2 COMM: ${esc(label)}">
+              <img src="${esc(img.src)}" alt="${esc(label)} communications portrait" class="pixel-art" loading="lazy">
+            </button>
+          </div>
+        </article>`;
+    }).join("");
 
     $("races-grid").innerHTML = crewCards + cpicCards;
     wireZoomButtons($("races-grid"));
   }
 
-  // Vessels (both games, with real SF1 42-byte scan silhouette rendering!)
-  const origMap = data.game === 1 ? SF1_ORIGINATOR_NAMES : SF2_ORIGINATOR_NAMES;
+  // Real in-game starship silhouettes from SF1 VES-BLT & SF2 VESBLT!
   $("vessels-grid").innerHTML = data.vessels
-    .filter((v) => v.mass > 0 || v.armor > 0 || v.shields > 0 || (v.scan && v.scan.some(Boolean)))
+    .filter((v) => v.mass > 0 || v.armor > 0 || v.shields > 0 || v.sprite)
     .map((v) => {
-      const orig = origMap[v.originator] || `FACTION #${v.originator}`;
-      const scanCanvas = v.scan
-        ? `<canvas class="ship-scan-canvas" width="160" height="72" data-vessel-scan="${v.idx}" aria-label="Vessel ${v.idx} sensor silhouette"></canvas>`
+      const faction = v.faction || `FACTION #${v.originator}`;
+      const spriteHtml = v.sprite
+        ? `<button type="button" class="pixel-art-btn" data-zoom-src="${esc(v.sprite)}" data-zoom-title="${esc(faction)} VESSEL #${v.idx}"><img src="${esc(v.sprite)}" alt="${esc(faction)} vessel ${v.idx} silhouette" class="vessel-sprite" loading="lazy"></button>`
         : "";
       return `
         <article class="entry-card">
           <div class="entry-card-head">
-            <span>VESSEL #${v.idx} (${esc(orig)})</span>
-            <span class="dim">TYPE ${v.type}</span>
+            <span>${esc(faction)} (#${v.idx})</span>
+            <span class="dim">CLASS ${v.type}</span>
           </div>
           <div class="entry-card-body">
-            ${scanCanvas}
+            ${spriteHtml}
             <dl class="kv-grid">
               <dt>MASS</dt><dd>${v.mass}</dd>
               <dt>ARMOR / SHLD</dt><dd>${v.armor} / ${v.shields}</dd>
@@ -1190,59 +1420,7 @@ function renderRacesAndVessels() {
         </article>`;
     }).join("");
 
-  // Draw SF1 42-byte vessel scan tables!
-  for (const cv of $("vessels-grid").querySelectorAll("[data-vessel-scan]")) {
-    const v = data.vessels[parseInt(cv.dataset.vesselScan, 10)];
-    if (v && v.scan) drawVesselScan(cv, v.scan);
-  }
-}
-
-// Render Starflight 1's 42-byte scan outline table (symmetrical hull profile slices)
-function drawVesselScan(canvas, scan) {
-  const ctx = canvas.getContext("2d");
-  const W = canvas.width, H = canvas.height;
-  ctx.fillStyle = "#000014";
-  ctx.fillRect(0, 0, W, H);
-
-  // Subtle EGA sensor grid
-  ctx.strokeStyle = "#002244";
-  ctx.lineWidth = 1;
-  for (let x = 0; x < W; x += 16) {
-    ctx.beginPath(); ctx.moveTo(x + 0.5, 0); ctx.lineTo(x + 0.5, H); ctx.stroke();
-  }
-  for (let y = 0; y < H; y += 12) {
-    ctx.beginPath(); ctx.moveTo(0, y + 0.5); ctx.lineTo(W, y + 0.5); ctx.stroke();
-  }
-
-  // Draw 42 scan bytes as crisp pixel vector profile mirrored around center axis
-  const cx = W / 2, cy = H / 2;
-  const maxVal = Math.max(1, ...scan);
-  ctx.strokeStyle = "#55ffff";
-  ctx.fillStyle = "rgba(0, 170, 170, 0.35)";
-  const stepX = (W - 24) / Math.max(1, scan.length - 1);
-
-  ctx.beginPath();
-  for (let i = 0; i < scan.length; i++) {
-    const x = 12 + i * stepX;
-    const h = (scan[i] / maxVal) * (H * 0.42);
-    if (i === 0) ctx.moveTo(x, cy - h);
-    else ctx.lineTo(x, cy - h);
-  }
-  for (let i = scan.length - 1; i >= 0; i--) {
-    const x = 12 + i * stepX;
-    const h = (scan[i] / maxVal) * (H * 0.42);
-    ctx.lineTo(x, cy + h);
-  }
-  ctx.closePath();
-  ctx.fill();
-  ctx.stroke();
-
-  // Centerline
-  ctx.strokeStyle = "#55ff55";
-  ctx.beginPath();
-  ctx.moveTo(8, cy + 0.5);
-  ctx.lineTo(W - 8, cy + 0.5);
-  ctx.stroke();
+  wireZoomButtons($("vessels-grid"));
 }
 
 // --------------------------------------------------------------- Traders / Minerals
@@ -1275,8 +1453,6 @@ function renderTradersTab() {
     return;
   }
 
-  // Starflight 2: 6 Trade Maps + 44 Traders with Huffman greetings & analyses!
-  const trpics = data.art.trpics || [];
   const mapsHtml = data.trademaps.map((tm, idx) => `
     <article class="entry-card">
       <div class="entry-card-head">
@@ -1293,34 +1469,39 @@ function renderTradersTab() {
       </div>
     </article>`).join("");
 
-  const tradersHtml = data.traders
-    .filter((t) => t.name && t.name.length > 0)
-    .map((t) => {
-      const pic = trpics[t.idx % trpics.length];
-      const sells = [t.sell1, t.sell2, t.sell3].filter(Boolean).map((id) => artifactName(data, id));
-      const buys = [t.buy1, t.buy2].filter(Boolean).map((id) => artifactName(data, id));
-      return `
-        <article class="entry-card" id="trader-card-${t.idx}">
-          <div class="entry-card-head">
-            <span>#${t.idx} ${esc(t.name)}</span>
-            <span class="dim">TECH ${t.techlevel} / ECON ${t.economy}</span>
-          </div>
-          <div class="entry-card-body">
-            <div class="portrait-row">
-              ${pic ? `<button type="button" class="pixel-art-btn" data-zoom-src="${esc(pic.src)}" data-zoom-title="TRADER: ${esc(t.name)}"><img src="${esc(pic.src)}" alt="${esc(t.name)} portrait" class="pixel-art" loading="lazy"></button>` : ""}
-              <div>
-                <dl class="kv-grid">
-                  <dt>SELLS</dt><dd>${sells.length ? esc(sells.join(", ")) : '<span class="dim">NONE</span>'}</dd>
-                  <dt>BUYS</dt><dd>${buys.length ? esc(buys.join(", ")) : '<span class="dim">NONE</span>'}</dd>
-                  <dt>STOCK</dt><dd>${t.stock1} / ${t.stock2} / ${t.stock3}</dd>
-                </dl>
-              </div>
-            </div>
-            ${t.analysis ? `<p>${esc(t.analysis)}</p>` : ""}
-            ${t.greeting ? `<p class="quote-box">"${esc(t.greeting)}"</p>` : ""}
-          </div>
-        </article>`;
-    }).join("");
+  const renderTraderCard = (t) => {
+    const sells = [t.sell1, t.sell2, t.sell3].filter(Boolean).map((id) => artifactName(data, id));
+    const buys = [t.buy1, t.buy2].filter(Boolean).map((id) => artifactName(data, id));
+    const locBtn = t.location
+      ? `<button type="button" class="bezel-btn sm" data-jump-trader-xy="${t.location[0]},${t.location[1]},${t.location[2]}">SECTOR (${t.location[0]}, ${t.location[1]}) ORBIT ${t.location[2]}</button>`
+      : "";
+    const picBlock = t.pic_src
+      ? `<button type="button" class="pixel-art-btn" data-zoom-src="${esc(t.pic_src)}" data-zoom-title="TRADER: ${esc(t.name)}"><img src="${esc(t.pic_src)}" alt="${esc(t.name)} portrait" class="pixel-art" loading="lazy"></button>`
+      : "";
+
+    return `
+      <article class="entry-card" id="trader-card-${t.idx}">
+        <div class="entry-card-head">
+          <span>#${t.idx} ${esc(t.name)}</span>
+          <span class="dim">${t.is_market ? `TECH ${t.techlevel} / ECON ${t.economy}` : "NON-TRADING SITE"}</span>
+        </div>
+        <div class="entry-card-body">
+          ${picBlock ? `<div class="portrait-row">${picBlock}<div>
+            <dl class="kv-grid">
+              <dt>SELLS</dt><dd>${sells.length ? esc(sells.join(", ")) : '<span class="dim">SHYNEUM / STANDARD</span>'}</dd>
+              <dt>BUYS</dt><dd>${buys.length ? esc(buys.join(", ")) : '<span class="dim">STANDARD GOODS</span>'}</dd>
+              <dt>STOCK</dt><dd>${t.stock1} / ${t.stock2} / ${t.stock3}</dd>
+            </dl>
+          </div></div>` : ""}
+          ${t.analysis ? `<p>${esc(t.analysis)}</p>` : ""}
+          ${t.greeting ? `<p class="quote-box">"${esc(t.greeting)}"</p>` : ""}
+          ${locBtn ? `<div class="tag-row">${locBtn}</div>` : ""}
+        </div>
+      </article>`;
+  };
+
+  const activeMarkets = data.traders.filter((t) => t.name && t.is_market);
+  const nonTraders = data.traders.filter((t) => t.name && !t.is_market);
 
   box.innerHTML = `
     <section class="deck-section">
@@ -1328,8 +1509,13 @@ function renderTradersTab() {
       <div class="card-grid">${mapsHtml}</div>
     </section>
     <section class="deck-section">
-      <h2 class="section-heading">INTERSTELLAR TRADERS (${data.traders.filter((t) => t.name).length})</h2>
-      <div class="card-grid">${tradersHtml}</div>
+      <h2 class="section-heading">INTERSTELLAR MARKETS &amp; TRADERS (${activeMarkets.length})</h2>
+      <div class="card-grid">${activeMarkets.map(renderTraderCard).join("")}</div>
+    </section>
+    <section class="deck-section">
+      <h2 class="section-heading">NON-TRADING CIVILIZATIONS &amp; SPECIAL SITES (${nonTraders.length})</h2>
+      <p class="dim" style="margin-top:0">STORED IN STARFLIGHT II'S TRADER DATABASE FOR ORBITAL ANALYSIS &amp; ENCOUNTER LORE, BUT NOT ACTIVE TRADING MARKETS.</p>
+      <div class="card-grid">${nonTraders.map(renderTraderCard).join("")}</div>
     </section>`;
 
   for (const b of box.querySelectorAll("[data-plot-route]")) {
@@ -1340,6 +1526,13 @@ function renderTradersTab() {
       window._activateTab("tab-starmap");
       resetView();
       drawStarmap();
+    });
+  }
+  for (const b of box.querySelectorAll("[data-jump-trader-xy]")) {
+    b.addEventListener("click", () => {
+      const [x, y, orb] = b.dataset.jumpTraderXy.split(",").map(Number);
+      const s = data.systems.find((sys) => sys.x === x && sys.y === y);
+      if (s) focusSystem(s, orb);
     });
   }
   wireZoomButtons(box);
@@ -1353,7 +1546,7 @@ function renderXenoTab() {
   const box = $("xeno-content");
 
   if (data.game === 1) {
-    const lms = data.landmarks.filter((l) => !l.spoiler || state.spoilers);
+    const lms = data.landmarks.filter((l) => isLandmarkVisible(l));
     box.innerHTML = `
       <section class="deck-section">
         <h2 class="section-heading">STARFLIGHT I — NOTABLE WORLDS &amp; LANDMARKS</h2>
@@ -1378,16 +1571,20 @@ function renderXenoTab() {
     return;
   }
 
-  // Starflight 2: 43 Creatures + 56 Artifacts & Trade Goods + 25 Elements
+  // Starflight 2: 42 Creatures WITH their real extracted 8x8 ICON1:1 pixel icons!
   const creaturesHtml = data.creatures
     .filter((c) => c.name)
     .map((c) => `
       <article class="entry-card">
         <div class="entry-card-head">
-          <span>#${c.idx} ${esc(c.name)}</span>
+          <span class="creature-head-wrap">
+            ${c.icon_src ? `<img src="${esc(c.icon_src)}" alt="${esc(c.icon_name || c.name)} icon" class="creature-icon" loading="lazy">` : ""}
+            <span>#${c.idx} ${esc(c.name)}</span>
+          </span>
           <span class="dim">VAL ${c.value} / DMG ${c.damage}</span>
         </div>
         <div class="entry-card-body">
+          ${c.icon_name ? `<div class="tag-row" style="margin-top:0"><span class="ega-tag">${esc(c.icon_name)}</span></div>` : ""}
           ${c.description ? `<p>${esc(c.description)}</p>` : ""}
           ${c.behavior ? `<p class="quote-box">${esc(c.behavior)}</p>` : ""}
         </div>
@@ -1400,7 +1597,7 @@ function renderXenoTab() {
         <th scope="row">${esc(a.name)}</th>
         <td>${a.kind === 1 ? '<span class="hl">ARTIFACT</span>' : '<span class="good">TRADE GOOD</span>'}</td>
         <td>${a.volume} M&sup3;</td>
-        <td>${a.value} MU</td>
+        <td>${a.value} SP</td>
       </tr>`).join("");
 
   box.innerHTML = `
@@ -1433,22 +1630,25 @@ function renderGalleryTab() {
     <section class="deck-section">
       <h2 class="section-heading">${esc(title)} (${items.length})</h2>
       <div class="gallery-grid${wide ? " wide" : ""}">
-        ${items.map((it) => `
-          <div class="gallery-item">
-            <button type="button" class="pixel-art-btn" data-zoom-src="${esc(it.src)}" data-zoom-title="${esc(title)} #${it.idx}">
-              <img src="${esc(it.src)}" alt="${esc(title)} frame ${it.idx}" class="pixel-art" loading="lazy">
-            </button>
-            <div class="gallery-caption">#${String(it.idx).padStart(2, "0")} (${it.w}x${it.h})</div>
-          </div>`).join("")}
+        ${items.map((it) => {
+          const cap = it.label ? `${it.label} (#${String(it.idx).padStart(2, "0")})` : `#${String(it.idx).padStart(2, "0")} (${it.w}x${it.h})`;
+          return `
+            <div class="gallery-item">
+              <button type="button" class="pixel-art-btn" data-zoom-src="${esc(it.src)}" data-zoom-title="${esc(title)}: ${esc(cap)}">
+                <img src="${esc(it.src)}" alt="${esc(title)} ${esc(cap)}" class="pixel-art" loading="lazy">
+              </button>
+              <div class="gallery-caption">${esc(cap)}</div>
+            </div>`;
+        }).join("")}
       </div>
     </section>`;
 
   box.innerHTML = `
-    <p class="dim" style="margin-top:0">DECODED DIRECTLY FROM STARFLIGHT II'S ORIGINAL 1989 .VGA AND .RAW FILES USING BIGPAL VGA DAC PALETTES. CLICK ANY FRAME TO INSPECT.</p>
+    <p class="dim" style="margin-top:0">DECODED DIRECTLY FROM STARFLIGHT II'S 1989 .VGA AND .RAW FILES THROUGH R2.OVL'S EXACT MODE 13H PALETTE TABLE (0x05E6) AND BIGPAL 206-COLOR VGA DAC. CLICK ANY FRAME TO INSPECT.</p>
     ${section("TITLE, ENDING & STARPORT SCENES", [...art.splsh, ...art.endpic, ...art.port], true)}
     ${section("ALIEN COMM PORTRAITS (CPICS.VGA)", art.cpics)}
     ${section("TRADER PORTRAITS (TRPICS.VGA)", art.trpics)}
-    ${section("STARPORT & SHIP SCENES (STRPICS.RAW)", art.strpics)}
+    ${section("TRADE ITEMS & SCENE ART (STRPICS.RAW)", art.strpics)}
     ${section("ANIMATION & SPACE SPRITES (ANIM.RAW / STARS.VGA)", [...art.anim, ...art.stars])}
   `;
   wireZoomButtons(box);
@@ -1457,7 +1657,7 @@ function renderGalleryTab() {
 function wireZoomButtons(root) {
   for (const btn of root.querySelectorAll("[data-zoom-src]")) {
     btn.addEventListener("click", () => {
-      openLightbox(btn.dataset.zoomTitle, btn.dataset.zoomSrc, "ORIGINAL 1989 STARFLIGHT II VGA/RAW ASSET — BINARY SYSTEMS / ELECTRONIC ARTS");
+      openLightbox(btn.dataset.zoomTitle, btn.dataset.zoomSrc, "ORIGINAL STARFLIGHT ASSET — BINARY SYSTEMS / ELECTRONIC ARTS");
     });
   }
 }

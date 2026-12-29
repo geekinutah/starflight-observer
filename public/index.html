@@ -152,13 +152,15 @@
             <label for="sys-surface" class="field-label">SURFACE:</label>
             <select id="sys-surface">
               <option value="">ALL SURFACES</option>
-              <option value="Molten">MOLTEN</option>
+              <option value="Ocean">OCEAN</option>
               <option value="Rocky">ROCKY</option>
-              <option value="Water">WATER</option>
               <option value="Frozen">FROZEN</option>
+              <option value="Molten">MOLTEN</option>
               <option value="Gas Giant">GAS GIANT</option>
             </select>
           </div>
+          <button type="button" id="sys-ruins-only" class="chip-btn" aria-pressed="false">RUINS ONLY</button>
+          <button type="button" id="sys-colony-only" class="chip-btn" aria-pressed="false">COLONIZEABLE</button>
           <span id="sys-count" class="count-pill">0 SYSTEMS</span>
         </div>
 
@@ -171,7 +173,8 @@
                 <th scope="col">CLASS</th>
                 <th scope="col">PLANETS</th>
                 <th scope="col">SURFACES</th>
-                <th scope="col">KEY MINERALS / NOTES</th>
+                <th scope="col">RUINS</th>
+                <th scope="col">KEY MINERALS / COLONIES / NOTES</th>
                 <th scope="col">ACTION</th>
               </tr>
             </thead>

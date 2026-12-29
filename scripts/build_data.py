@@ -1,127 +1,268 @@
-# /// script
-# requires-python = ">=3.11"
-# dependencies = ["fonttools"]
-# ///
-"""Build Starflight Observer assets, pixel fonts, and JSON catalogs from
-a local starflight-reverse checkout (with starflt1-in/ and starflt2-in/).
+#!/usr/bin/env python3
+"""Build all static web assets and JSON catalogs for Starflight Observer.
+
+Extracts directly from the local starflight-reverse repository (never modifies it):
+  1. Starflight's real bitmap fonts from starflt2-in/R2.OVL -> public/fonts/*.ttf
+  2. All Starflight II .VGA / .RAW artwork decoded via R2.OVL's 0x05e6 palette
+     remap table + BIGPAL 206-color VGA DAC -> public/assets/sf2/<set>/*.png
+  3. Real 2-layer 8x8 EGA creature & surface icons from SF2 ICON1:1 (0x3e)
+     -> public/assets/sf2/icons/*.png
+  4. Real in-game starship silhouettes from SF1 VES-BLT (0x7b, 41x55 RLE) and
+     SF2 VESBLT (0x7b, 82x53 scanlines) -> public/assets/sf{1,2}/vessels/*.png
+  5. Complete Starflight I & II galactic catalogs with verified PLSET-OV planet
+     predictions, colonization payouts, exact EGA cmap rows, biosignature
+     creature lists, ruins, verified landmarks, and exact trader/race mappings
+     -> public/data/sf1.json & public/data/sf2.json
 """
 
+from __future__ import annotations
+
 import json
-import pathlib
+import math
 import re
 import struct
 import sys
 import zlib
+from pathlib import Path
 
 from fontTools.fontBuilder import FontBuilder
 from fontTools.pens.ttGlyphPen import TTGlyphPen
 
-REVERSE = pathlib.Path(sys.argv[1]) if len(sys.argv) > 1 else pathlib.Path("/Users/mwilson/git/starflight-reverse")
-OUT = pathlib.Path(__file__).resolve().parent.parent / "public"
+REVERSE = Path("/Users/mwilson/git/starflight-reverse")
+OUT = Path("/Users/mwilson/git/starflight-observer/public")
+
+sys.path.insert(0, str(REVERSE))
+from playtest import codewheel as cw
+from playtest.sf1 import ALIENS as SF1_ALIENS
+from playtest.sf2 import planets as sf2_planets
+from playtest.sf2.state import ALIENS as SF2_ALIENS
+
+# Standard IBM EGA 16-color RGB palette
+EGA16_RGB = [
+    (0x00, 0x00, 0x00), (0x00, 0x00, 0xAA), (0x00, 0xAA, 0x00), (0x00, 0xAA, 0xAA),
+    (0xAA, 0x00, 0x00), (0xAA, 0x00, 0xAA), (0xAA, 0x55, 0x00), (0xAA, 0xAA, 0xAA),
+    (0x55, 0x55, 0x55), (0x55, 0x55, 0xFF), (0x55, 0xFF, 0x55), (0x55, 0xFF, 0xFF),
+    (0xFF, 0x55, 0x55), (0xFF, 0x55, 0xFF), (0xFF, 0xFF, 0x55), (0xFF, 0xFF, 0xFF),
+]
+
+# Exact BMPAL indices from starflt2-out/overlays/BLT-OV.c (WEFF6 & WF006)
+SF2_CPIC_BMPAL = [0x0c, 0x0c, 0x08, 0x02, 0x0b, 0x07, 0x04, 0x05, 0x06, 0x03, 0x0a, 0x09, 0x1e, 0x1f]
+SF2_TRPIC_BMPAL = [0x1a, 0x0c, 0x04, 0x11, 0x08, 0x02, 0x12, 0x10, 0x14, 0x0f, 0x0d, 0x16, 0x17, 0x19, 0x1b, 0x18, 0x13, 0x15, 0x0e]
+
+# Exact trader species -> TRPICS.VGA index from BLT-OV.c (pp_WF01B, 41 bytes)
+SF2_TRADER_PIC_MAP = [
+    0x00, 0x00, 0x01, 0x02, 0x02, 0x02, 0x03, 0x00, 0x04, 0x05,
+    0x06, 0x06, 0x06, 0x06, 0x06, 0x06, 0x06, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x07, 0x08,
+    0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f, 0x10, 0x11, 0x12,
+    0x00,
+]
+
+# Exact CPICS.VGA index -> race name from SF2 ORIGINATOR+0x1d (COMM-OV.c WF04B)
+SF2_CPIC_NAMES = {
+    0: "TANDELOU ESHVEY",
+    1: "TANDELOU ESHVARA",
+    2: "KHER",
+    3: "ARLA",
+    4: "SPEMIN",
+    5: "HUMNA HUMNA",
+    6: "DWEENLE",
+    7: "G'NUNK",
+    8: "GORZEK",
+    9: "ELTHAR-ESH",
+    10: "INTERSTEL POLICE",
+    11: "COMM PORTRAIT #11",
+    12: "COMM PORTRAIT #12",
+    13: "UHL",
+}
+
+SF2_TRPIC_NAMES = {
+    0: "TANDELOU ESHVEY",
+    1: "TANDELOU ESHVARA",
+    2: "DWEENLE",
+    3: "G'NUNK",
+    4: "KHER",
+    5: "ARLA",
+    6: "HUMNA HUMNA",
+    7: "DRAFFA BASTII",
+    8: "MBE",
+    9: "CH-Q-TSS-T",
+    10: "AEORUIIAEO",
+    11: "NGA-SENG-DIUL",
+    12: "NGA-SENG-KLER",
+    13: "TEEELVEEE",
+    14: "LIEU VADISH",
+    15: "TARN",
+    16: "DJABOON",
+    17: "NELSONS",
+    18: "NATHRACCH",
+}
+
+# Exact surface types from PLSET-OV.c & playtest/sf2/planets.py
+SURFACE_TYPES = {
+    1: "Gas Giant",
+    2: "Ocean",
+    3: "Frozen",
+    4: "Molten",
+    5: "Rocky",
+}
+
+# Exact spectral star colors from ICONP-OV.c STAR-IC-CASE
+SPECTRAL = {
+    ord("O"): {"code": "O", "name": "Blue-White Supergiant", "color": "#55FFFF"},
+    ord("B"): {"code": "B", "name": "Blue Giant",            "color": "#5555FF"},
+    ord("A"): {"code": "A", "name": "Green-White Star",      "color": "#55FF55"},
+    ord("F"): {"code": "F", "name": "White Star",            "color": "#FFFFFF"},
+    ord("G"): {"code": "G", "name": "Yellow Main Sequence",  "color": "#FFFF55"},
+    ord("K"): {"code": "K", "name": "Orange Dwarf",          "color": "#FF9200"},
+    ord("M"): {"code": "M", "name": "Red Dwarf",             "color": "#FF5555"},
+}
+
+TEMP_NAMES = ("SUBFREEZING", "ARCTIC", "TEMPERATE", "TROPICAL", "SEARING", "INFERNO")
+DENSITY_NAMES = ("NONE", "VERY THIN", "THIN", "MODERATE", "THICK", "VERY THICK")
+WEATHER_NAMES = ("NONE", "CALM", "MODERATE", "VIOLENT", "VERY VIOLENT")
 
 
-# ------------------------------------------------------------------ helpers
+# ------------------------------------------------------------------ PNG writer
 
-def write_png(path: pathlib.Path, w: int, h: int, rgb: bytes):
-    def chunk(tag, data):
+def write_png(path: Path, width: int, height: int, rgb: bytes) -> None:
+    def chunk(tag: bytes, data: bytes) -> bytes:
         return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
-    raw = bytearray()
-    for y in range(h):
-        raw.append(0)
-        raw.extend(rgb[y * w * 3:(y + 1) * w * 3])
+
+    rows = bytearray()
+    stride = width * 3
+    for y in range(height):
+        rows.append(0)
+        rows.extend(rgb[y * stride:(y + 1) * stride])
+    ihdr = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(bytes(rows), 9)) + chunk(b"IEND", b"")
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(
-        b"\x89PNG\r\n\x1a\n"
-        + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0))
-        + chunk(b"IDAT", zlib.compress(bytes(raw), 9))
-        + chunk(b"IEND", b"")
-    )
+    path.write_bytes(png)
 
 
-def parse_c_structs(text: str, array_name: str):
-    """Parse C designated-initializer struct rows from `type array[]={ ... };`."""
-    m = re.search(rf"{re.escape(array_name)}\[\]\s*=\s*\{{(.*?)\n\}};", text, re.S)
+def scale_rgb(rgb: bytes, w: int, h: int, sx: int, sy: int | None = None) -> tuple[int, int, bytes]:
+    sy = sy or sx
+    nw, nh = w * sx, h * sy
+    out = bytearray(nw * nh * 3)
+    for y in range(h):
+        for x in range(w):
+            o = (y * w + x) * 3
+            r, g, b = rgb[o], rgb[o + 1], rgb[o + 2]
+            for dy in range(sy):
+                row_base = ((y * sy + dy) * nw + x * sx) * 3
+                for dx in range(sx):
+                    out[row_base + dx * 3] = r
+                    out[row_base + dx * 3 + 1] = g
+                    out[row_base + dx * 3 + 2] = b
+    return nw, nh, bytes(out)
+
+
+# --------------------------------------------------------------- C data parser
+
+def parse_c_structs(text: str, array_name: str) -> list[dict]:
+    m = re.search(rf"\b{re.escape(array_name)}\[\]\s*=\s*\{{(.*?)\n\}};", text, re.S)
     if not m:
-        raise ValueError(f"array {array_name} not found")
-    rows = []
-    # Tokenizer for `.key = value` where value is string, `{...}`, hex, or int
-    pat = re.compile(
-        r'\.(\w+)\s*=\s*("(?:\\.|[^"\\])*"|\{[^}]*\}|-?0x[0-9a-fA-F]+|-?\d+)'
-    )
-    for line in m.group(1).splitlines():
+        raise ValueError(f"Array {array_name} not found")
+    body = m.group(1)
+    entries: list[dict] = []
+    for line in body.splitlines():
         line = line.strip()
         if not line.startswith("{"):
             continue
-        fields = {}
-        for fm in pat.finditer(line):
-            k, v = fm.group(1), fm.group(2)
-            if v.startswith('"'):
-                # Unescape C string literal (including \?, \", \\, \ooo)
-                inner = v[1:-1]
-                inner = re.sub(r"\\([0-7]{3})", lambda om: chr(int(om.group(1), 8)), inner)
-                inner = inner.replace(r"\?", "?").replace(r'\"', '"').replace(r"\\", "\\")
-                fields[k] = inner.rstrip(" .")
-            elif v.startswith("{"):
-                fields[k] = [int(x.strip(), 0) for x in v[1:-1].split(",") if x.strip()]
+        line = line.rstrip(",")
+        inner = line[1:-1] if line.endswith("}") else line[1:]
+        obj: dict = {}
+        i = 0
+        n = len(inner)
+        while i < n:
+            while i < n and inner[i] in " ,\t":
+                i += 1
+            if i >= n or inner[i] != ".":
+                break
+            i += 1
+            j = i
+            while j < n and (inner[j].isalnum() or inner[j] == "_"):
+                j += 1
+            key = inner[i:j]
+            while j < n and inner[j] in " \t=":
+                j += 1
+            i = j
+            if i >= n:
+                break
+            if inner[i] == '"':
+                i += 1
+                buf = []
+                while i < n and inner[i] != '"':
+                    if inner[i] == "\\" and i + 1 < n:
+                        nxt = inner[i + 1]
+                        if nxt == "n":
+                            buf.append("\n")
+                        elif nxt == "r":
+                            buf.append("\r")
+                        elif nxt == "t":
+                            buf.append("\t")
+                        else:
+                            buf.append(nxt)
+                        i += 2
+                    else:
+                        buf.append(inner[i])
+                        i += 1
+                i += 1
+                val = "".join(buf).rstrip(" .")
+            elif inner[i] == "{":
+                end = inner.index("}", i)
+                nums = [int(x.strip(), 0) for x in inner[i + 1:end].split(",") if x.strip()]
+                val = nums
+                i = end + 1
             else:
-                fields[k] = int(v, 0)
-        if fields:
-            rows.append(fields)
+                j = i
+                while j < n and inner[j] not in ",}":
+                    j += 1
+                tok = inner[i:j].strip()
+                val = int(tok, 0)
+                i = j
+            obj[key] = val
+        if obj:
+            entries.append(obj)
+    return entries
+
+
+def parse_c_string_array(text: str, array_name: str) -> list[str]:
+    m = re.search(rf"\b{re.escape(array_name)}\[\]\s*=\s*\{{(.*?)\n\}};", text, re.S)
+    if not m:
+        raise ValueError(f"String array {array_name} not found")
+    return [s.rstrip(" .") for s in re.findall(r'"((?:[^"\\]|\\.)*)"', m.group(1))]
+
+
+def parse_c_cmap(text: str) -> list[list[int]]:
+    m = re.search(r"\bcmap\[\]\[0x40\]\s*=\s*\{(.*?)\n\};", text, re.S)
+    if not m:
+        return []
+    rows = []
+    for rm in re.finditer(r"\{([^}]+)\}", m.group(1)):
+        rows.append([int(x.strip(), 0) for x in rm.group(1).split(",") if x.strip()])
     return rows
 
 
-def parse_c_string_array(text: str, array_name: str):
-    m = re.search(rf"{re.escape(array_name)}\[\]\s*=\s*\{{(.*?)\n\}};", text, re.S)
-    if not m:
-        return []
-    out = []
-    for sm in re.finditer(r'"((?:\\.|[^"\\])*)"', m.group(1)):
-        s = sm.group(1)
-        s = re.sub(r"\\([0-7]{3})", lambda om: chr(int(om.group(1), 8)), s)
-        s = s.replace(r"\?", "?").replace(r'\"', '"').replace(r"\\", "\\")
-        out.append(s.rstrip(" ."))
-    return out
+# --------------------------------------------------------------- Font builder
 
-
-def parse_c_cmap(text: str):
-    m = re.search(r"char\s+cmap\[\]\[0x40\]\s*=\s*\{(.*?)\n\};", text, re.S)
-    if not m:
-        return []
-    out = []
-    for lm in re.finditer(r"\{([^}]+)\}", m.group(1)):
-        out.append([int(x.strip(), 0) for x in lm.group(1).split(",") if x.strip()])
-    return out
-
-
-# ----------------------------------------------------------- TrueType fonts
-
-def build_pixel_ttf(out_path: pathlib.Path, family: str, glyphs_bits: dict[int, list[int]], w: int, h: int, advance: int):
-    """Build a crisp pixel-art TrueType font directly from Starflight glyph bitmaps."""
-    px = 100  # 100 font units per pixel
-    upm = 1000
-    ascent = h * px
+def build_pixel_ttf(out_path: Path, family: str, glyphs_bits: dict[int, list[int]], w: int, h: int, advance: int) -> None:
+    px = 100
+    ascent = (h + 1) * px
     descent = -1 * px
+    upm = (h + 2) * px
 
-    glyph_order = [".notdef", "space"]
-    cmap = {0x20: "space"}
-
-    def gname(cp):
-        return f"u{cp:04X}"
-
-    # Map uppercase bitmaps onto lowercase codepoints too (Starflight is all-caps)
     full_bits = dict(glyphs_bits)
-    for cp in range(ord("a"), ord("z") + 1):
-        up = cp - 32
-        if up in full_bits and cp not in full_bits:
-            full_bits[cp] = full_bits[up]
+    for uc in range(ord("A"), ord("Z") + 1):
+        lc = uc + 32
+        if uc in full_bits and lc not in full_bits:
+            full_bits[lc] = full_bits[uc]
 
-    # Add common punctuation fallbacks if missing from font 2 (display)
-    for cp in sorted(full_bits):
-        if cp == 0x20:
-            continue
-        name = gname(cp)
-        glyph_order.append(name)
-        cmap[cp] = name
+    def gname(cp: int) -> str:
+        return "space" if cp == 0x20 else f"uni{cp:04X}"
+
+    glyph_order = [".notdef", "space"] + [gname(cp) for cp in sorted(full_bits) if cp != 0x20]
+    cmap = {cp: gname(cp) for cp in full_bits}
 
     fb = FontBuilder(upm, isTTF=True)
     fb.setupGlyphOrder(glyph_order)
@@ -130,18 +271,17 @@ def build_pixel_ttf(out_path: pathlib.Path, family: str, glyphs_bits: dict[int, 
     glyf = {}
     metrics = {}
 
-    def draw_bitmap(rows):
+    def draw_bitmap(rows: list[int]):
         pen = TTGlyphPen(None)
-        for y, row in enumerate(rows):
-            # Merge horizontal runs of lit pixels into single rectangles for clean outlines
+        for y_idx, row in enumerate(rows):
+            y_top = (h - y_idx) * px
+            y_bot = y_top - px
             x = 0
             while x < w:
-                if row & (1 << (w - 1 - x)):
+                if (row >> (w - 1 - x)) & 1:
                     x0 = x
-                    while x < w and (row & (1 << (w - 1 - x))):
+                    while x < w and ((row >> (w - 1 - x)) & 1):
                         x += 1
-                    y_top = (h - y) * px
-                    y_bot = (h - y - 1) * px
                     pen.moveTo((x0 * px, y_bot))
                     pen.lineTo((x0 * px, y_top))
                     pen.lineTo((x * px, y_top))
@@ -151,18 +291,16 @@ def build_pixel_ttf(out_path: pathlib.Path, family: str, glyphs_bits: dict[int, 
                     x += 1
         return pen.glyph()
 
-    # .notdef: small hollow pixel box
     notdef_rows = [0] * h
-    if h >= 5 and w >= 5:
-        top = (1 << (w - 1)) - 2
-        mid = (1 << (w - 2)) | 2
+    if h >= 3:
+        top = ((1 << (w - 1)) - 1) << 1
+        mid = (1 << (w - 1)) | 2
         notdef_rows[0] = top
         notdef_rows[h - 1] = top
         for y in range(1, h - 1):
             notdef_rows[y] = mid
     glyf[".notdef"] = draw_bitmap(notdef_rows)
     metrics[".notdef"] = (advance * px, 0)
-
     glyf["space"] = TTGlyphPen(None).glyph()
     metrics["space"] = (advance * px, 0)
 
@@ -191,7 +329,6 @@ def extract_fonts():
         desc = struct.unpack_from("<H", r2, 0x22C6 - 0x100 + 2 * k)[0]
         base, w, h, _, _, shift, first = struct.unpack_from("<HHBBBBB", r2, desc - 0x100)
         stride = 1 << shift
-        # Determine glyph count: ASCII 0x20..0x5F (or 0x40..0x5F for font 2)
         end = 0x60 if first == 0x20 else 0x5B
         bits = {}
         for c in range(first, end):
@@ -205,56 +342,63 @@ def extract_fonts():
             bits[c] = rows
         return bits, w, h
 
-    # Font 1: iconic 8x7 wide Starflight body/HUD font (advance 9 for crisp 1px tracking)
     bits1, w1, h1 = read_r2_font(1)
-    # Add brackets / underscore / pipe / tilde if missing
-    bits1.setdefault(ord("["), [0b01111000, 0b01100000, 0b01100000, 0b01100000, 0b01100000, 0b01100000, 0b01111000])
-    bits1.setdefault(ord("]"), [0b01111000, 0b00011000, 0b00011000, 0b00011000, 0b00011000, 0b00011000, 0b01111000])
-    bits1.setdefault(ord("_"), [0, 0, 0, 0, 0, 0, 0b11111111])
-    bits1.setdefault(ord("|"), [0b00011000] * 7)
+    bits1[ord("[")] = [0b01111000, 0b01100000, 0b01100000, 0b01100000, 0b01100000, 0b01100000, 0b01111000]
+    bits1[ord("]")] = [0b01111000, 0b00011000, 0b00011000, 0b00011000, 0b00011000, 0b00011000, 0b01111000]
+    bits1[ord("_")] = [0, 0, 0, 0, 0, 0, 0b11111111]
+    bits1[ord("|")] = [0b00011000] * 7
     build_pixel_ttf(OUT / "fonts/starflight.ttf", "Starflight", bits1, w1, h1, advance=9)
 
-    # Font 2: 10x9 display header font (copy digits/punctuation from Font 1 scaled/padded into 10x9)
     bits2, w2, h2 = read_r2_font(2)
     for cp, rows in bits1.items():
         if cp not in bits2:
-            # Center 8x7 glyph inside 10x9 box
             bits2[cp] = [0] + [(r << 1) for r in rows] + [0]
     build_pixel_ttf(OUT / "fonts/starflight-display.ttf", "Starflight Display", bits2, w2, h2, advance=10)
 
 
-# ------------------------------------------------------------ SF2 VGA/RAW
+# ------------------------------------------------ SF2 VGA/RAW exact palettes
 
-def get_sf2_bigpal():
-    sys.path.insert(0, str(REVERSE))
-    from playtest import codewheel as cw
+def load_sf2_vga_palettes():
+    """Load exact Mode 13h palettes using R2.OVL's 0x05e6 remap table + BIGPAL."""
+    r2 = (REVERSE / "starflt2-in/R2.OVL").read_bytes()
     f2 = cw.game_files(2)
     bp = f2.file(0x36)
-    pals = []
-    for p in range(len(bp) // 48):
-        chunk = bp[p * 48:(p + 1) * 48]
-        pals.append([(chunk[i * 3] * 255 // 63, chunk[i * 3 + 1] * 255 // 63, chunk[i * 3 + 2] * 255 // 63) for i in range(16)])
-    return pals
+    # 206 VGA DAC registers (6-bit 0..63 per channel -> 8-bit 0..255)
+    dac = [
+        (bp[i * 3] * 255 // 63, bp[i * 3 + 1] * 255 // 63, bp[i * 3 + 2] * 255 // 63)
+        for i in range(0xCE)
+    ]
+    tbl = r2[0x05E6 - 0x100 : 0x05E6 - 0x100 + 32 * 16]
+    palettes = []
+    for p in range(32):
+        row = tbl[p * 16 : (p + 1) * 16]
+        palettes.append([dac[idx] if idx < len(dac) else (0, 0, 0) for idx in row])
+    return palettes
 
 
 def extract_sf2_art():
-    pals = get_sf2_bigpal()
-    # Verified palettes:
-    # - pal 1: SPLSH.VGA, ENDPIC.VGA
-    # - pal 2: CPICS.VGA, TRPICS.VGA, STRPICS.RAW (rich VGA portrait palette!)
-    # - pal 0: PORT.RAW, ANIM.RAW, STARS.VGA (standard EGA 16-color UI palette)
+    pals = load_sf2_vga_palettes()
+    # Verified per-image BMPAL assignments from MUSIC.c, ENDING.c, BLT-OV.c, and starflt.c:
+    #   SPLSH.VGA:   BMPAL 1
+    #   ENDPIC.VGA:  BMPAL 0x1d (29)
+    #   PORT.RAW:    BMPAL 0 (standard EGA 16-color)
+    #   CPICS.VGA:   BMPAL = SF2_CPIC_BMPAL[idx]
+    #   TRPICS.VGA:  BMPAL = SF2_TRPIC_BMPAL[idx]
+    #   STRPICS.RAW: BMPAL 0 (standard EGA 16-color via DrawTPI)
+    #   ANIM.RAW:    BMPAL 0 (standard EGA 16-color)
+    #   STARS.VGA:   BMPAL 0x1c (28)
     specs = [
-        ("SPLSH.VGA",   "splsh",   pals[1]),
-        ("ENDPIC.VGA",  "endpic",  pals[1]),
-        ("PORT.RAW",    "port",    pals[0]),
-        ("CPICS.VGA",   "cpics",   pals[2]),
-        ("TRPICS.VGA",  "trpics",  pals[2]),
-        ("STRPICS.RAW", "strpics", pals[2]),
-        ("ANIM.RAW",    "anim",    pals[0]),
-        ("STARS.VGA",   "stars",   pals[0]),
+        ("SPLSH.VGA",   "splsh",   lambda i: 1),
+        ("ENDPIC.VGA",  "endpic",  lambda i: 0x1D),
+        ("PORT.RAW",    "port",    lambda i: 0),
+        ("CPICS.VGA",   "cpics",   lambda i: SF2_CPIC_BMPAL[i] if i < len(SF2_CPIC_BMPAL) else 0),
+        ("TRPICS.VGA",  "trpics",  lambda i: SF2_TRPIC_BMPAL[i] if i < len(SF2_TRPIC_BMPAL) else 0),
+        ("STRPICS.RAW", "strpics", lambda i: 0),
+        ("ANIM.RAW",    "anim",    lambda i: 0),
+        ("STARS.VGA",   "stars",   lambda i: 0x1C),
     ]
     manifest = {}
-    for fname, folder, pal in specs:
+    for fname, folder, pal_fn in specs:
         b = (REVERSE / "starflt2-in" / fname).read_bytes()
         pos = 0
         idx = 0
@@ -265,6 +409,8 @@ def extract_sf2_art():
             h = b[pos + 10]
             nbytes = stride * h
             data = b[pos + 13:pos + 13 + nbytes]
+            bmpal = pal_fn(idx)
+            pal = pals[bmpal]
             rgb = bytearray(w * h * 3)
             for y in range(h):
                 row = data[y * stride:(y + 1) * stride]
@@ -276,100 +422,407 @@ def extract_sf2_art():
                     rgb[o] = r; rgb[o + 1] = g; rgb[o + 2] = bl
             rel = f"assets/sf2/{folder}/{idx:02d}.png"
             write_png(OUT / rel, w, h, bytes(rgb))
-            items.append({"idx": idx, "src": rel, "w": w, "h": h})
+            entry = {"idx": idx, "src": rel, "w": w, "h": h, "bmpal": bmpal}
+            if folder == "cpics":
+                entry["label"] = SF2_CPIC_NAMES.get(idx, f"COMM #{idx:02d}")
+            elif folder == "trpics":
+                entry["label"] = SF2_TRPIC_NAMES.get(idx, f"TRADER #{idx:02d}")
+            elif folder == "splsh":
+                entry["label"] = "TITLE SCREEN (SPLSH.VGA)"
+            elif folder == "endpic":
+                entry["label"] = "ENDING SCENE (ENDPIC.VGA)"
+            elif folder == "port":
+                entry["label"] = "STARPORT CORRIDOR (PORT.RAW)"
+            items.append(entry)
             pos += 13 + nbytes
             idx += 1
         manifest[folder] = items
-        print(f"Extracted {fname:12s} -> {len(items):2d} PNGs")
+        print(f"Extracted {fname:12s} -> {len(items):2d} PNGs (exact R2.OVL Mode 13h palettes)")
     return manifest
 
 
-# ----------------------------------------------------------- JSON catalogs
+# -------------------------------------------- SF2 8x8 2-layer EGA icons (0x3e)
 
-SPECTRAL = {
-    ord("O"): {"code": "O", "name": "Blue-White Supergiant", "color": "#55FFFF"},
-    ord("B"): {"code": "B", "name": "Blue Giant",            "color": "#5555FF"},
-    ord("A"): {"code": "A", "name": "White Star",            "color": "#FFFFFF"},
-    ord("F"): {"code": "F", "name": "Yellow-White Star",     "color": "#FFFFAA"},
-    ord("G"): {"code": "G", "name": "Yellow Main Sequence",  "color": "#FFFF55"},
-    ord("K"): {"code": "K", "name": "Orange Dwarf",          "color": "#FF9200"},
-    ord("M"): {"code": "M", "name": "Red Dwarf",             "color": "#FF5555"},
-}
+def extract_sf2_icons() -> list[dict]:
+    """Decode SF2 ICON1:1 (file 0x3e, 59 icons, 18 bytes = 2x [color + 8 rows])."""
+    f2 = cw.game_files(2)
+    raw = f2.file(0x3E)
+    inames_raw = f2.file(0x41)
+    # ICON-NAME is packed 27-byte records (44 entries)
+    icon_names = {}
+    for i in range(len(inames_raw) // 27):
+        s = inames_raw[i * 27:(i + 1) * 27].decode("latin1", errors="replace").strip("\x00 .")
+        if s:
+            icon_names[i] = s
 
-SURFACE_TYPES = {
-    1: "Molten",
-    2: "Rocky",
-    3: "Water",
-    4: "Frozen",
-    5: "Gas Giant",
-}
+    n_icons = len(raw) // 18
+    icons = []
+    for idx in range(n_icons):
+        rec = raw[idx * 18:(idx + 1) * 18]
+        rgb = bytearray(8 * 8 * 3)
+        # Background #000018 (dark EGA panel)
+        for p in range(64):
+            rgb[p * 3 + 2] = 0x18
+        for layer in (0, 1):
+            col_idx = rec[layer * 9] & 0x0F
+            cr, cg, cb = EGA16_RGB[col_idx]
+            rows = rec[layer * 9 + 1 : layer * 9 + 9]
+            for y in range(8):
+                b = rows[y]
+                for x in range(8):
+                    if (b >> (7 - x)) & 1:
+                        o = (y * 8 + x) * 3
+                        rgb[o] = cr; rgb[o + 1] = cg; rgb[o + 2] = cb
+        nw, nh, scaled = scale_rgb(bytes(rgb), 8, 8, 3, 3)
+        rel = f"assets/sf2/icons/{idx:02d}.png"
+        write_png(OUT / rel, nw, nh, scaled)
+        icons.append({"idx": idx, "src": rel, "name": icon_names.get(idx, f"ICON #{idx}")})
+    print(f"Extracted SF2 ICON1:1 -> {len(icons)} creature/surface icons")
+    return icons
 
-SF1_RACES = [
-    {"id": 0, "name": "VELOX", "home": [76, 178], "disposition": "Cautious / Proud", "summary": "Insectoid hive builders who value precision, courtesy, and mutual respect. Key allies against the Uhlek and source of the Crystal Pearl.", "vessel_originators": [2]},
-    {"id": 1, "name": "THRYNN", "home": [61, 149], "disposition": "Mercantile / Scheming", "summary": "Reptilian traders locked in an ancient feud with the Elowan. Pragmatic, calculating, and willing to deal when it serves their interests.", "vessel_originators": [3]},
-    {"id": 2, "name": "ELOWAN", "home": [28, 129], "disposition": "Peaceful / Plant-like", "summary": "Gentle photosynthetic humanoids persecuted by the Thrynn. Deeply knowledgeable about sector history and eager for peaceful alliance.", "vessel_originators": [4]},
-    {"id": 3, "name": "MECHANS", "home": [125, 100], "disposition": "Ancient Androids", "summary": "Long-lived synthetic caretakers left behind by the Ancients. Guard the secrets of Arth's origin, Noah 9, and the Crystal Planet.", "vessel_originators": [8]},
-    {"id": 4, "name": "SPEMIN", "home": [165, 84], "disposition": "Cowardly / Blustering", "summary": "Gelatinous shapeshifters who talk tough until challenged, then quickly grovel. Despite their bluster, they hold crucial clues to the Crystal Planet.", "vessel_originators": [6]},
-    {"id": 5, "name": "GAZURTOID", "home": [118, 134], "disposition": "Fanatical / Hostile", "summary": "Zealous amphibious crusaders who despise air-breathing species and demand tribute or battle on sight.", "vessel_originators": [5]},
-    {"id": 6, "name": "UHLEK", "home": [202, 57], "disposition": "Hostile Hive Mind", "summary": "A relentless predatory swarm directed from the Uhlek Brain World. Terrifying in combat unless weakened by disrupting their central intelligence.", "vessel_originators": [7]},
-    {"id": 7, "name": "MINSTRELS", "home": [140, 120], "disposition": "Enigmatic / Musical", "summary": "Wandering spacefaring singers who trade cryptic verses containing coordinates, lore, and warnings about the flaring stars.", "vessel_originators": [9]},
-    {"id": 8, "name": "MYSTERIONS", "home": [174, 105], "disposition": "Transcendent / Unknown", "summary": "Mysterious entities linked directly to the Ancient exodus and the fate of the Old Empire.", "vessel_originators": [10]},
-]
 
-SF1_LANDMARKS = [
-    {"name": "ARTH (STARPORT)", "x": 125, "y": 100, "orbit": 1, "spoiler": False, "note": "Homeworld of the Arth colonists and Interstel Starport."},
-    {"name": "HEAVEN (MECHANS)", "x": 145, "y": 107, "orbit": 4, "spoiler": True, "note": "Mechan-guarded Noah 9 colony site (Planet 4)."},
-    {"name": "EARTH & MARS (SOL)", "x": 215, "y": 86, "orbit": 3, "spoiler": True, "note": "Lost cradle of humanity — Hypercube on Earth (orbit 3), Ring Device on Mars (orbit 4)."},
-    {"name": "NEW SCOTLAND", "x": 180, "y": 124, "orbit": 2, "spoiler": True, "note": "Site of the Rod Device and Captain Harrison's trail."},
-    {"name": "HARRISON'S BASE", "x": 81, "y": 98, "orbit": 1, "spoiler": True, "note": "Captain Harrison's hidden base holding the Velox Ellipsoid."},
-    {"name": "UHLEK BRAIN WORLD", "x": 55, "y": 32, "orbit": 2, "spoiler": True, "note": "Central hive nexus of the Uhlek swarm."},
-    {"name": "AKTERON 6", "x": 165, "y": 84, "orbit": 6, "spoiler": True, "note": "Institute report detailing the true nature of the Crystal Planet."},
-    {"name": "CRYSTAL PLANET", "x": 192, "y": 152, "orbit": 1, "spoiler": True, "note": "The source of the flaring star catastrophe and final mission nexus."},
-]
+# ------------------------------------ Real SF1 & SF2 Vessel Sensor Silhouettes
 
-SF2_LANDMARKS = [
-    {"name": "ARTH (STARPORT)", "x": 125, "y": 100, "orbit": 1, "spoiler": False, "note": "Interstel Starport — base of operations in the Cloud Nebula era."},
-    {"name": "TIME ANOMALY", "x": 244, "y": 149, "orbit": 0, "spoiler": True, "note": "Temporal gateway between the Present and the Past — raise shields before crossing."},
-    {"name": "PAST DWEENLE", "x": 54, "y": 195, "orbit": 6, "spoiler": True, "note": "Dweenle homeworld in the Past era; trades ancient knowledge for a Nid Berry Bush."},
-    {"name": "HALLS OF MEMORY", "x": 131, "y": 219, "orbit": 7, "spoiler": True, "note": "Ancient Leghk archive (Past era) granting the unfinished Uhl Weapon and Data Cube."},
-    {"name": "GORZEK", "x": 28, "y": 79, "orbit": 7, "spoiler": True, "note": "Home of Gorzek, who joins the Leghk device to complete the Uhl Weapon."},
-    {"name": "UHL STRONGHOLD", "x": 117, "y": 153, "orbit": 2, "spoiler": True, "note": "Stronghold of the Umanu fleet and the Uhl Brain deep inside the Cloud Nebula."},
-]
+def make_sensor_bg(w: int, h: int, step: int = 8) -> bytearray:
+    rgb = bytearray(w * h * 3)
+    for y in range(h):
+        for x in range(w):
+            o = (y * w + x) * 3
+            if (x % step == 0) or (y % step == 0):
+                rgb[o] = 0x00; rgb[o + 1] = 0x22; rgb[o + 2] = 0x44
+            else:
+                rgb[o] = 0x00; rgb[o + 1] = 0x00; rgb[o + 2] = 0x16
+    return rgb
 
+
+def extract_sf1_vessel_sprites(vessels: list[dict]) -> dict[int, str]:
+    """Decode SF1 VES-BLT (file 0x7b, 41x55 .RUNBIT RLE) for every SF1 vessel."""
+    f1 = cw.game_files(1)
+    vb = f1.file(0x7B)
+    out_map: dict[int, str] = {}
+    W, H = 41, 55
+    for v in vessels:
+        idx = v["idx"]
+        va = v.get("image", 0)
+        if idx == 0 or va < 0x053C00:
+            continue
+        off = va - 0x053C00
+        if off + 2 > len(vb):
+            continue
+        cnt = struct.unpack_from("<H", vb, off)[0]
+        if cnt == 0 or off + 2 + cnt > len(vb):
+            continue
+        runs = vb[off + 2 : off + 2 + cnt]
+        bits = []
+        for i, r in enumerate(runs):
+            bits.extend([i & 1] * r)
+        if len(bits) < W * H:
+            bits.extend([0] * (W * H - len(bits)))
+
+        # Center inside 82x60 sensor viewport (2x horizontal pixel aspect matches EGA 160x200!)
+        pad_x, pad_y = 6, 3
+        cw_, ch_ = W * 2 + pad_x * 2, H + pad_y * 2
+        rgb = make_sensor_bg(cw_, ch_, step=8)
+        for y in range(H):
+            for x in range(W):
+                if bits[y * W + x]:
+                    # Bright cyan core with darker cyan edge shading
+                    is_edge = (
+                        x == 0 or x == W - 1 or y == 0 or y == H - 1
+                        or not bits[y * W + (x - 1)] or not bits[y * W + (x + 1)]
+                        or not bits[(y - 1) * W + x] or not bits[(y + 1) * W + x]
+                    )
+                    col = (0x55, 0xFF, 0xFF) if is_edge else (0x00, 0xAA, 0xAA)
+                    for dx in (0, 1):
+                        px = pad_x + x * 2 + dx
+                        py = pad_y + y
+                        o = (py * cw_ + px) * 3
+                        rgb[o], rgb[o + 1], rgb[o + 2] = col
+        nw, nh, scaled = scale_rgb(bytes(rgb), cw_, ch_, 2, 2)
+        rel = f"assets/sf1/vessels/{idx:02d}.png"
+        write_png(OUT / rel, nw, nh, scaled)
+        out_map[idx] = rel
+    print(f"Extracted SF1 VES-BLT -> {len(out_map)} real ship silhouettes")
+    return out_map
+
+
+def extract_sf2_vessel_sprites() -> dict[int, str]:
+    """Decode SF2 VESBLT (file 0x7b, 624-byte scanline records, WE84C) -> 23 ship sprites."""
+    f2 = cw.game_files(2)
+    vb = f2.file(0x7B)
+    out_map: dict[int, str] = {}
+    for img_id in range(1, 24):
+        rec = vb[(img_id - 1) * 624 : img_id * 624]
+        if len(rec) < 624:
+            continue
+        h = struct.unpack_from("<H", rec, 4)[0]
+        if h == 0 or h > 80:
+            continue
+        W = 84
+        H = h
+        grid = [[0] * W for _ in range(H)]
+        pos = 6
+        for y in range(H):
+            if pos >= len(rec):
+                break
+            n = rec[pos]
+            pos += 1
+            for _ in range(n):
+                if pos + 1 >= len(rec):
+                    break
+                x1, x2 = rec[pos], rec[pos + 1]
+                pos += 2
+                for x in range(max(0, x1), min(W - 1, x2) + 1):
+                    grid[y][x] = 1
+
+        pad_x, pad_y = 6, 4
+        cw_, ch_ = W + pad_x * 2, H + pad_y * 2
+        rgb = make_sensor_bg(cw_, ch_, step=8)
+        for y in range(H):
+            for x in range(W):
+                if grid[y][x]:
+                    is_edge = (
+                        x == 0 or x == W - 1 or y == 0 or y == H - 1
+                        or not grid[y][x - 1] or not grid[y][x + 1]
+                        or not grid[y - 1][x] or not grid[y + 1][x]
+                    )
+                    col = (0xFF, 0xFF, 0xFF) if is_edge else (0x55, 0xFF, 0xFF)
+                    px, py = pad_x + x, pad_y + y
+                    o = (py * cw_ + px) * 3
+                    rgb[o], rgb[o + 1], rgb[o + 2] = col
+        nw, nh, scaled = scale_rgb(bytes(rgb), cw_, ch_, 2, 2)
+        rel = f"assets/sf2/vessels/{img_id:02d}.png"
+        write_png(OUT / rel, nw, nh, scaled)
+        out_map[img_id] = rel
+    print(f"Extracted SF2 VESBLT  -> {len(out_map)} real ship silhouettes")
+    return out_map
+
+
+# ----------------------------------------- Exact PLSET-OV planet prediction
+
+class _Rng:
+    def __init__(self, seed: int):
+        self.s = seed & 0xFFFF
+
+    def frnd(self) -> int:
+        self.s = (self.s * 0x7ABD + 0x1B0F) & 0xFFFF
+        return self.s
+
+    def rrnd(self, lo: int, hi: int) -> int:
+        return lo + (((hi - lo) & 0xFFFF) * self.frnd() >> 16)
+
+
+def _temp_band(d: int) -> int:
+    if d in (-2, -1, 0, 1):
+        return 2 - d
+    return 5 if d < 0 else 0
+
+
+def predict_sf1_planet(x: int, y: int, spectral: str, orbit: int, species: int, tpl: dict) -> dict:
+    """Reproduce Starflight 1 PLSET-OV seeded planet properties + colonization score."""
+    rx, ry = x * 8, y * 8
+    a = _Rng(ry).frnd()
+    b = _Rng(rx).frnd()
+    r = _Rng(a ^ b ^ orbit)
+
+    mclass = tpl.get("massclass", 0)
+    surf = tpl.get("surftype", 5)
+    mass = tpl.get("mass", 0)
+    lseed = tpl.get("lseed", 0)
+    minerals = tpl.get("min", 0)
+    if species <= 0x11:
+        lseed = 0
+        lo = sf2_planets.LO_MASS[mclass] if mclass < len(sf2_planets.LO_MASS) else 1
+        hi = sf2_planets.HI_MASS[mclass] if mclass < len(sf2_planets.HI_MASS) else 100
+        mass = r.rrnd(lo, hi)
+        minerals = r.rrnd(0, 256)
+
+    dist = math.isqrt(((rx - 125) ** 2 & 0xFFFF) + ((ry - 100) ** 2 & 0xFFFF))
+    top = min(dist // 10 + 5, 23)
+    if species <= 0x11 or not (tpl.get("element1") or tpl.get("element2") or tpl.get("element3")):
+        els = []
+        for _ in range(3):
+            e = r.rrnd(1, top)
+            while e == 6:
+                e = r.rrnd(1, top)
+            els.append(e)
+    else:
+        els = [e for e in (tpl.get("element1", 0), tpl.get("element2", 0), tpl.get("element3", 0)) if e]
+
+    dens = min(mass // 70, 5)
+    if dens < 5 and r.rrnd(1, 100) < 50:
+        dens += 1
+    if 2 <= dens < 6 and r.rrnd(1, 100) < 50:
+        dens -= 1
+    if lseed:
+        dens = max(dens, 1)
+    weather = min(dens, 4)
+    if r.rrnd(1, 100) < 50:
+        weather -= 1
+    weather = max(weather, 0)
+
+    sc = sf2_planets.SPECTRAL.get(spectral, 3)
+    cold = _temp_band(orbit - sc)
+    warm = _temp_band(orbit - (2 if dens else 4) - sc)
+    avg = (warm + cold) // 2
+
+    if lseed:
+        hydro, atmo = 5, 15
+    else:
+        table = sf2_planets.SUBHYDRO if avg == 0 else sf2_planets.INFHYDRO if avg == 5 else sf2_planets.TEMPHYDR
+        while True:
+            hydro = table[r.rrnd(0, len(table))]
+            if hydro or surf != 2:
+                break
+        atmo = 0
+        if dens:
+            table = sf2_planets.SUBATMO if avg == 0 else sf2_planets.INFATMO if avg == 5 else sf2_planets.TEMPATMO
+            while not atmo:
+                atmo = table[r.rrnd(0, len(table))]
+
+    # Exact SF1 colonization rules from playtest/sf1.py colony_value()
+    faults = []
+    if surf == 1: faults.append("gas giant")
+    if cold > 3: faults.append("too hot")
+    if warm < 2: faults.append("too cold")
+    if mass > 200: faults.append("gravity")
+    if weather > 2: faults.append("weather")
+    if not (15 <= atmo < 17 or hydro == 2): faults.append("no oxygen")
+    if not (hydro == 5 or atmo == 0x15): faults.append("no water")
+
+    colonizable = len(faults) == 0
+    score = 0
+    payout = 0
+    if colonizable:
+        s = (cold <= 3) + (warm >= 2)
+        s += (mass > 69) + (mass < 131)
+        s += (weather < 4) + (weather < 3)
+        s += (lseed > 0)
+        s += max(1, minerals // 50) if minerals else 0
+        score = s * 5
+        payout = max(100, score * 1000)
+
+    return {
+        "mass": mass,
+        "coldest": cold,
+        "warmest": warm,
+        "atmodensity": dens,
+        "weather": weather,
+        "elements": els,
+        "minerals": minerals,
+        "colonizable": colonizable,
+        "colony_score": score,
+        "colony_payout": payout,
+        "colony_optimal": score > 40,
+    }
+
+
+def compute_cmap_row(game: int, surftype: int, has_life: bool) -> int:
+    """Exact S>CM + WEEFE + SET-COLORMAP / SET-COL EGA row index."""
+    base = 10 if game == 1 else 5  # SF1 EGA rows 10..14, SF2 EGA rows 5..9
+    if surftype == 4:      # Molten -> #CLRMAP 4
+        clrmap = 4
+    elif surftype == 1:    # Gas Giant -> #CLRMAP 5
+        clrmap = 5
+    elif surftype == 3:    # Frozen -> #CLRMAP 3
+        clrmap = 3
+    else:                  # Ocean (2) or Rocky (5) -> #CLRMAP 1 if life else 2
+        clrmap = 1 if has_life else 2
+    return base + (clrmap - 1)
+
+
+# -------------------------------------------- Instance tree extras & ruins
 
 def extract_galaxy_extras(game: int):
-    sys.path.insert(0, str(REVERSE))
-    from playtest import codewheel as cw
     f = cw.game_files(game)
     inst_txt = (REVERSE / f"starflt{game}-out/data/instance.h").read_text()
 
-    nebulae = []
-    for m in re.finditer(r"instanceoffset=0x([0-9a-f]+),.*?class=0x2e", inst_txt):
+    nodes = {}
+    for m in re.finditer(
+        r"instanceoffset=0x([0-9a-f]+), \.sib=0x([0-9a-f]+), \.prev=0x([0-9a-f]+), "
+        r"\.off=0x([0-9a-f]+), \.class=0x([0-9a-f]+), \.species=0x([0-9a-f]+)",
+        inst_txt,
+    ):
         off = int(m.group(1), 16)
-        b = f.b[off:off + 20]
-        x = struct.unpack_from("<H", b, 0x0d)[0] >> 3
-        y = struct.unpack_from("<H", b, 0x0f)[0] >> 3
-        radius = b[0x0a]
-        # In SF2, b[0x11] & 1 marks nebulae that exist in BOTH Past & Present; 0 = Present-only Cloud Nebula
-        past = bool(b[0x11] & 1) if game == 2 else True
-        nebulae.append({"x": x, "y": y, "r": radius, "past": past})
+        nodes[off] = (int(m.group(2), 16), int(m.group(4), 16), int(m.group(5), 16), int(m.group(6), 16))
+
+    # Fixed RUIN (class 0x29) children per planet
+    fixed_ruins: dict[int, list[int]] = {}
+    for off, (sib, child, cls, sp) in nodes.items():
+        if cls == 0x20 and child:
+            cur = child
+            seen = set()
+            while cur and cur not in seen and cur in nodes:
+                seen.add(cur)
+                csib, _, ccls, csp = nodes[cur]
+                if ccls == 0x29:
+                    fixed_ruins.setdefault(off, []).append(csp)
+                cur = csib
+
+    nebulae = []
+    for off, (_, _, cls, _) in nodes.items():
+        if cls == 0x2E:
+            b = f.b[off:off + 20]
+            x = struct.unpack_from("<H", b, 0x0D)[0] >> 3
+            y = struct.unpack_from("<H", b, 0x0F)[0] >> 3
+            radius = b[0x0A]
+            past = bool(b[0x11] & 1) if game == 2 else True
+            nebulae.append({"x": x, "y": y, "r": radius, "past": past})
 
     fluxes = []
-    seen = set()
-    for m in re.finditer(r"instanceoffset=0x([0-9a-f]+),.*?class=0x2d", inst_txt):
-        off = int(m.group(1), 16)
-        b = f.b[off:off + 20]
-        x1 = struct.unpack_from("<H", b, 0x0d)[0] >> 3
-        y1 = struct.unpack_from("<H", b, 0x0f)[0] >> 3
-        x2 = struct.unpack_from("<H", b, 0x0b)[0] >> 3
-        y2 = struct.unpack_from("<H", b, 0x11)[0] >> 3
-        key = tuple(sorted([(x1, y1), (x2, y2)]))
-        if key not in seen and 0 <= x1 <= 250 and 0 <= y1 <= 220 and 0 <= x2 <= 250 and 0 <= y2 <= 220:
-            seen.add(key)
-            fluxes.append({"x1": x1, "y1": y1, "x2": x2, "y2": y2})
+    seen_flux = set()
+    for off, (_, _, cls, _) in nodes.items():
+        if cls == 0x2D:
+            b = f.b[off:off + 20]
+            x1 = struct.unpack_from("<H", b, 0x0D)[0] >> 3
+            y1 = struct.unpack_from("<H", b, 0x0F)[0] >> 3
+            x2 = struct.unpack_from("<H", b, 0x0B)[0] >> 3
+            y2 = struct.unpack_from("<H", b, 0x11)[0] >> 3
+            key = tuple(sorted([(x1, y1), (x2, y2)]))
+            if key not in seen_flux and 0 <= x1 <= 250 and 0 <= y1 <= 220 and 0 <= x2 <= 250 and 0 <= y2 <= 220:
+                seen_flux.add(key)
+                fluxes.append({"x1": x1, "y1": y1, "x2": x2, "y2": y2})
 
-    return nebulae, fluxes
+    return nebulae, fluxes, fixed_ruins
 
+
+# ----------------------------------------------------------- Landmarks & Races
+
+SF1_RACES = [
+    {"id": 1, "name": "ELOWAN", "home": [148, 63], "disposition": "Peaceful / Plant-like", "summary": "Gentle photosynthetic humanoids persecuted by the Thrynn. Deeply knowledgeable about sector history and eager for peaceful alliance."},
+    {"id": 2, "name": "GAZURTOID", "home": [68, 66], "disposition": "Fanatical / Hostile", "summary": "Zealous amphibious crusaders who despise air-breathing species and demand tribute or battle on sight."},
+    {"id": 3, "name": "MECHANS", "home": [145, 107], "disposition": "Ancient Androids", "summary": "Long-lived synthetic caretakers guarding Heaven and the secrets of Noah 9, the Ancients, and the Old Empire."},
+    {"id": 4, "name": "MYSTERIONS", "home": [125, 100], "disposition": "Transcendent / Enigmatic", "summary": "Mysterious entities linked directly to the Ancient exodus and the fate of the Old Empire."},
+    {"id": 6, "name": "SPEMIN", "home": [82, 148], "disposition": "Cowardly / Blustering", "summary": "Gelatinous shapeshifters who talk tough until challenged, then quickly grovel. Hold crucial clues to the Crystal Planet."},
+    {"id": 7, "name": "THRYNN", "home": [56, 144], "disposition": "Mercantile / Scheming", "summary": "Reptilian traders locked in an ancient feud with the Elowan. Pragmatic, calculating, and willing to deal when it serves their interests."},
+    {"id": 8, "name": "VELOX", "home": [150, 148], "disposition": "Cautious / Proud", "summary": "Insectoid hive builders who value precision, courtesy, and mutual respect. Key allies against the Uhlek."},
+    {"id": 9, "name": "UHLEK", "home": [55, 32], "disposition": "Hostile Hive Mind", "summary": "A relentless predatory swarm directed from the Uhlek Brain World. Terrifying in combat unless weakened by disrupting their central intelligence."},
+    {"id": 11, "name": "MINSTRELS", "home": [125, 100], "disposition": "Enigmatic / Musical", "summary": "Wandering spacefaring singers who trade cryptic verses containing coordinates, lore, and warnings about the flaring stars."},
+]
+
+SF1_LANDMARKS = [
+    {"name": "ARTH (STARPORT)", "x": 125, "y": 100, "orbit": 1, "era": "both", "spoiler": False, "note": "Homeworld of the Arth colonists and Interstel Starport."},
+    {"name": "HEAVEN (MECHANS)", "x": 145, "y": 107, "orbit": 4, "era": "both", "spoiler": True, "note": "Mechan-guarded Noah 9 colony site (Planet 4)."},
+    {"name": "EARTH & MARS (SOL)", "x": 215, "y": 86, "orbit": 3, "era": "both", "spoiler": True, "note": "Lost cradle of humanity — Hypercube on Earth (orbit 3), Ring Device on Mars (orbit 4)."},
+    {"name": "NEW SCOTLAND", "x": 180, "y": 124, "orbit": 2, "era": "both", "spoiler": True, "note": "Site of the Rod Device and Captain Harrison's trail."},
+    {"name": "HARRISON'S BASE", "x": 81, "y": 98, "orbit": 1, "era": "both", "spoiler": True, "note": "Captain Harrison's hidden base holding the Velox Ellipsoid."},
+    {"name": "UHLEK BRAIN WORLD", "x": 55, "y": 32, "orbit": 2, "era": "both", "spoiler": True, "note": "Central hive nexus of the Uhlek swarm."},
+    {"name": "AKTERON 6", "x": 165, "y": 84, "orbit": 6, "era": "both", "spoiler": True, "note": "Institute report detailing the true nature of the Crystal Planet."},
+    {"name": "CRYSTAL PLANET", "x": 192, "y": 152, "orbit": 1, "era": "both", "spoiler": True, "note": "The source of the flaring star catastrophe and final mission nexus."},
+]
+
+# Verified SF2 landmarks (Starport at 35,73 purple star; Singularity at 244,149; Past landmarks tagged era="past")
+SF2_LANDMARKS = [
+    {"name": "STARPORT", "x": 35, "y": 73, "orbit": 1, "era": "both", "spoiler": False, "isStarport": True, "note": "Interstel Starport — home base for Trade Routes of the Cloud Nebula."},
+    {"name": "SINGULARITY", "x": 244, "y": 149, "orbit": 0, "era": "both", "spoiler": False, "isSingularity": True, "note": "Temporal anomaly linking the Present and the Past — raise shields before entering."},
+    {"name": "PAST DWEENLE", "x": 54, "y": 195, "orbit": 6, "era": "past", "spoiler": True, "note": "Dweenle homeworld in the Past era; trades ancient knowledge for a Nid Berry Bush."},
+    {"name": "HALLS OF MEMORY", "x": 131, "y": 219, "orbit": 7, "era": "past", "spoiler": True, "note": "Ancient Leghk archive in the Past era granting the unfinished Uhl Weapon and Data Cube."},
+    {"name": "GORZEK", "x": 28, "y": 79, "orbit": 7, "era": "present", "spoiler": True, "note": "Home of Gorzek, who joins the Leghk device to complete the Uhl Weapon."},
+    {"name": "UHL STRONGHOLD", "x": 117, "y": 153, "orbit": 2, "era": "present", "spoiler": True, "note": "Stronghold of the Umanu fleet and the Uhl Brain deep inside the Cloud Nebula."},
+]
+
+
+# ----------------------------------------------------------- JSON builders
 
 def build_sf1_json():
     data_h = (REVERSE / "starflt1-out/data.h").read_text()
@@ -381,32 +834,73 @@ def build_sf1_json():
     compounds = parse_c_string_array(data_h, "compounds")
     cmap = parse_c_cmap(data_h)
 
+    sprite_map = extract_sf1_vessel_sprites(vessels)
+    clean_vessels = []
+    for v in vessels:
+        if v["idx"] == 0:
+            continue
+        v_copy = {k: val for k, val in v.items() if k != "scan"}
+        v_copy["faction"] = SF1_ALIENS.get(v["originator"], f"FACTION #{v['originator']}")
+        v_copy["sprite"] = sprite_map.get(v["idx"])
+        clean_vessels.append(v_copy)
+
     raw_systems = [s for s in parse_c_structs(starsys_h, "starsystem") if s["species"] != -1]
     raw_planets = [p for p in parse_c_structs(starsys_h, "planets") if p["species"] != -1]
+    nebulae, fluxes, fixed_ruins = extract_galaxy_extras(1)
 
-    by_sys = {}
+    sys_lookup = {s["instanceoffset"]: s for s in raw_systems}
+    by_sys: dict[int, list[dict]] = {}
     for p in raw_planets:
+        s = sys_lookup.get(p["starsystemoffset"])
+        sp_code = SPECTRAL.get(s["species"], {"code": "G"})["code"] if s else "G"
         tpl = planet_templates[p["species"]] if 0 <= p["species"] < len(planet_templates) else {}
+        surftype = tpl.get("surftype", 5)
+        lseed = tpl.get("lseed", 0)
+        bioseed = tpl.get("bioseed", 0)
+        pred = predict_sf1_planet(p["x"], p["y"], sp_code, p["orbit"], p["species"], tpl)
+
+        ruin_tags = []
+        if tpl.get("ancientruins", 0) > 0:
+            ruin_tags.append("ANCIENT RUINS")
+        if tpl.get("recentruins", 0) > 0:
+            ruin_tags.append("RECENT RUINS")
+        if p["instanceoffset"] in fixed_ruins:
+            if "ANCIENT RUINS" not in ruin_tags:
+                ruin_tags.append("ANCIENT RUIN SITE")
+
+        has_bio = bool(lseed or bioseed)
+        bio_summary = []
+        if has_bio:
+            bio_summary.append(f"BIOSPHERE DENSITY: {lseed or 'PRESENT'}")
+            if bioseed:
+                bio_summary.append(f"ECOSYSTEM SEED: 0x{bioseed:04X}")
+            bio_summary.append("PROCEDURAL SF1 FLORA & FAUNA")
+
         p_obj = {
             "id": f"0x{p['instanceoffset']:06x}",
             "orbit": p["orbit"],
             "species": p["species"],
             "seed": p["seed"],
-            "surftype": tpl.get("surftype", 2),
-            "surface": SURFACE_TYPES.get(tpl.get("surftype", 2), "Unknown"),
-            "mass": tpl.get("mass", 0),
+            "surftype": surftype,
+            "surface": SURFACE_TYPES.get(surftype, "Rocky"),
+            "cmap_row": compute_cmap_row(1, surftype, has_bio),
+            "mass": pred["mass"],
             "massclass": tpl.get("massclass", 0),
-            "lseed": tpl.get("lseed", 0),
-            "bioseed": tpl.get("bioseed", 0),
-            "tseed": tpl.get("tseed", 0),
-            "min": tpl.get("min", 0),
+            "lseed": lseed,
+            "bioseed": bioseed,
+            "bio_list": bio_summary,
+            "minerals": pred["minerals"],
             "ancientruins": tpl.get("ancientruins", 0),
             "recentruins": tpl.get("recentruins", 0),
-            "elements": [e for e in (tpl.get("element1", 0), tpl.get("element2", 0), tpl.get("element3", 0)) if e],
-            "warmest": tpl.get("warmest", 0),
-            "coldest": tpl.get("coldest", 0),
-            "atmoactivity": tpl.get("atmoactivity", 0),
-            "atmodensity": tpl.get("atmodensity", 0),
+            "ruins": ruin_tags,
+            "elements": pred["elements"],
+            "warmest": pred["warmest"],
+            "coldest": pred["coldest"],
+            "weather": pred["weather"],
+            "atmodensity": pred["atmodensity"],
+            "colonizable": pred["colonizable"],
+            "colony_payout": pred["colony_payout"],
+            "colony_optimal": pred["colony_optimal"],
         }
         by_sys.setdefault(p["starsystemoffset"], []).append(p_obj)
 
@@ -427,19 +921,18 @@ def build_sf1_json():
             "planets": pls,
         })
 
-    nebulae, fluxes = extract_galaxy_extras(1)
-
     sf1 = {
         "game": 1,
         "title": "STARFLIGHT I",
         "year": 1986,
+        "currency": "MU",
         "bounds": {"w": 250, "h": 220},
         "systems": systems,
         "nebulae": nebulae,
         "fluxes": fluxes,
         "landmarks": SF1_LANDMARKS,
         "races": SF1_RACES,
-        "vessels": vessels,
+        "vessels": clean_vessels,
         "elements": elements,
         "compounds": compounds,
         "cmap": cmap,
@@ -447,10 +940,11 @@ def build_sf1_json():
     p = OUT / "data/sf1.json"
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text(json.dumps(sf1, separators=(",", ":")))
-    print(f"Wrote {p} ({len(systems)} systems, {len(raw_planets)} planets, {len(vessels)} vessels, {len(nebulae)} nebulae, {len(fluxes)} fluxes)")
+    n_col = sum(1 for s in systems for pl in s["planets"] if pl["colonizable"])
+    print(f"Wrote {p} ({len(systems)} systems, {len(raw_planets)} planets, {n_col} colonizable, {len(clean_vessels)} vessels)")
 
 
-def build_sf2_json(art_manifest):
+def build_sf2_json(art_manifest, icons):
     data_h = (REVERSE / "starflt2-out/data.h").read_text()
     starsys_h = (REVERSE / "starflt2-out/data/starsystem.h").read_text()
 
@@ -462,57 +956,146 @@ def build_sf2_json(art_manifest):
     traders = parse_c_structs(data_h, "traders")
     creatures = parse_c_structs(data_h, "creatures")
     trademaps = parse_c_structs(data_h, "trademaps")
-    for tm in trademaps:
-        # Trade map leg endpoints are stored in hyperspace units (sector * 8)
-        tm["legs"] = [v >> 3 for v in tm.get("legs", [])]
     crewmembers = parse_c_structs(data_h, "crewmembers")
     regions = parse_c_structs(data_h, "regions")
     cmap = parse_c_cmap(data_h)
 
+    for tm in trademaps:
+        tm["legs"] = [v >> 3 for v in tm.get("legs", [])]
+
+    # Attach exact creature icon from CREATURE+0x1a (file 0x44)
+    # Per starflt2 W9548: icon IDs > 0x5a subtract 0x28 to index into ICON1:1!
+    f2 = cw.game_files(2)
+    cr_raw = f2.file(0x44)
+    icon_by_idx = {ic["idx"]: ic for ic in icons}
+    for c in creatures:
+        idx = c["idx"]
+        off = idx * 34
+        if off + 0x1B <= len(cr_raw) and idx > 0:
+            raw_id = cr_raw[off + 0x1A]
+            icon_id = raw_id - 0x28 if raw_id > 0x5A else raw_id
+            ic = icon_by_idx.get(icon_id)
+            c["icon_idx"] = icon_id
+            c["icon_src"] = ic["src"] if ic else None
+            c["icon_name"] = ic["name"] if (ic and icon_id <= 19) else ""
+        else:
+            c["icon_idx"] = None
+            c["icon_src"] = None
+            c["icon_name"] = ""
+
+    # Decode ECOSYSTEM table (file 0x59, 14 bytes/rec: bytes 0..6 = creature IDs)
+    eco_raw = f2.file(0x59)
+    eco_creatures: dict[int, list[int]] = {}
+    for eco_id in range(1, len(eco_raw) // 14):
+        rec = eco_raw[eco_id * 14 : (eco_id + 1) * 14]
+        eco_creatures[eco_id] = [cid for cid in rec[:7] if cid > 0]
+
+    # Extract real SF2 vessel silhouettes & attach exact SF2_ALIENS faction names
+    vessel_sprites = extract_sf2_vessel_sprites()
+    clean_vessels = []
+    for v in vessels:
+        if v["idx"] == 0:
+            continue
+        v_copy = dict(v)
+        v_copy["faction"] = SF2_ALIENS.get(v["originator"], f"FACTION #{v['originator']}")
+        v_copy["sprite"] = vessel_sprites.get(v.get("image"))
+        clean_vessels.append(v_copy)
+
+    # Exact trader portraits (BLT-OV.c WF01B) + market vs non-trading classification
+    trpics = art_manifest.get("trpics", [])
+    trader_coords: dict[int, list[int]] = {}
+
     raw_systems = [s for s in parse_c_structs(starsys_h, "starsystem") if s["species"] != -1]
     raw_planets = [p for p in parse_c_structs(starsys_h, "planets") if p["species"] != -1]
+    nebulae, fluxes, fixed_ruins = extract_galaxy_extras(2)
 
-    by_sys = {}
+    sys_lookup = {s["instanceoffset"]: s for s in raw_systems}
+    by_sys: dict[int, list[dict]] = {}
     for p in raw_planets:
+        s = sys_lookup.get(p["starsystemoffset"])
+        sp_code = SPECTRAL.get(s["species"], {"code": "G"})["code"] if s else "G"
         tpl = planet_templates[p["species"]] if 0 <= p["species"] < len(planet_templates) else {}
+        surftype = tpl.get("surftype", 5)
         trader_idx = tpl.get("trader", 0)
+        if trader_idx and trader_idx not in trader_coords:
+            trader_coords[trader_idx] = [p["x"], p["y"], p["orbit"]]
+
+        # Use the exact verified playtest/sf2/planets.py PLSET-OV predictor!
+        pred = sf2_planets.predict(p["x"], p["y"], sp_code, p["orbit"], p["species"])
+        eco_id = pred.ecosystem
+        bio_ids = eco_creatures.get(eco_id, [])
+
+        # Collect EVERY ruin type present on this planet
+        ruin_tags = []
+        if tpl.get("ancientruins", 0) > 0:
+            ruin_tags.append("ANCIENT RUINS")
+        if tpl.get("leghkruins", 0) > 0:
+            ruin_tags.append("LEGHK RUINS")
+        for rsp in set(fixed_ruins.get(p["instanceoffset"], [])):
+            if rsp == 5:
+                ruin_tags.append("HALLS OF MEMORY")
+            elif rsp == 6:
+                ruin_tags.append("LOWAR RUINS")
+            elif "ANCIENT RUINS" not in ruin_tags:
+                ruin_tags.append("ANCIENT RUIN SITE")
+
+        payout = pred.score * 1000 if pred.colonizable else 0
+
         p_obj = {
             "id": f"0x{p['instanceoffset']:06x}",
             "orbit": p["orbit"],
             "species": p["species"],
             "seed": p["seed"],
-            "surftype": tpl.get("surftype", 2),
-            "surface": SURFACE_TYPES.get(tpl.get("surftype", 2), "Unknown"),
-            "mass": tpl.get("mass", 0),
+            "surftype": surftype,
+            "surface": SURFACE_TYPES.get(surftype, "Rocky"),
+            "cmap_row": compute_cmap_row(2, surftype, eco_id > 0),
+            "mass": pred.mass,
             "massclass": tpl.get("massclass", 0),
-            "ecosystem": tpl.get("ecosystem", 0),
-            "bioseed": tpl.get("bioseed", 0),
-            "tseed": tpl.get("tseed", 0),
-            "min": tpl.get("min", 0),
+            "ecosystem": eco_id,
+            "bio_ids": bio_ids,
+            "minerals": pred.minerals,
             "ancientruins": tpl.get("ancientruins", 0),
             "leghkruins": tpl.get("leghkruins", 0),
-            "elements": [e for e in (tpl.get("element1", 0), tpl.get("element2", 0), tpl.get("element3", 0)) if e],
-            "warmest": tpl.get("warmest", 0),
-            "coldest": tpl.get("coldest", 0),
-            "atmoactivity": tpl.get("atmoactivity", 0),
-            "atmodensity": tpl.get("atmodensity", 0),
+            "ruins": ruin_tags,
+            "elements": list(pred.elements),
+            "warmest": pred.warmest,
+            "coldest": pred.coldest,
+            "weather": pred.weather,
+            "atmodensity": pred.density,
             "trader": trader_idx,
+            "colonizable": pred.colonizable,
+            "colony_payout": payout,
+            "colony_optimal": pred.colonizable and pred.score > 40,
         }
         by_sys.setdefault(p["starsystemoffset"], []).append(p_obj)
 
+    for t in traders:
+        idx = t["idx"]
+        has_trade = bool(t.get("sell1") or t.get("sell2") or t.get("sell3") or t.get("buy1") or t.get("buy2"))
+        is_market = bool(t.get("economy", 0) > 0 and (has_trade or idx == 9))  # Arla (#9) buys Shyneum / has economy=3
+        if is_market and idx < len(SF2_TRADER_PIC_MAP):
+            pic_i = SF2_TRADER_PIC_MAP[idx]
+            t["pic_idx"] = pic_i
+            t["pic_src"] = trpics[pic_i]["src"] if pic_i < len(trpics) else None
+        else:
+            t["pic_idx"] = None
+            t["pic_src"] = None
+        t["is_market"] = is_market
+        t["location"] = trader_coords.get(idx)
+
     systems = []
     for s in raw_systems:
+        is_starport = (s["x"] == 35 and s["y"] == 73)
         sp = SPECTRAL.get(s["species"], {"code": chr(s["species"]) if 32 <= s["species"] < 127 else "?", "name": "Star", "color": "#FFFFFF"})
         pls = sorted(by_sys.get(s["instanceoffset"], []), key=lambda x: x["orbit"])
-        # flags & 0x80: outside the Cloud Nebula (visible on the printed box starmap)
-        # flags & 0x01: visible in Present era (0 = Past-only!)
         systems.append({
             "id": f"0x{s['instanceoffset']:06x}",
             "x": s["x"],
             "y": s["y"],
             "spectral": sp["code"],
-            "spectralName": sp["name"],
-            "color": sp["color"],
+            "spectralName": "Interstel Starport System" if is_starport else sp["name"],
+            "color": "#FF55FF" if is_starport else sp["color"],
+            "isStarport": is_starport,
             "flags": s["flags"],
             "charted": bool(s["flags"] & 0x80),
             "present": bool(s["flags"] & 0x01),
@@ -521,12 +1104,11 @@ def build_sf2_json(art_manifest):
             "planets": pls,
         })
 
-    nebulae, fluxes = extract_galaxy_extras(2)
-
     sf2 = {
         "game": 2,
         "title": "STARFLIGHT II: TRADE ROUTES OF THE CLOUD NEBULA",
         "year": 1989,
+        "currency": "SP",
         "bounds": {"w": 250, "h": 220},
         "systems": systems,
         "nebulae": nebulae,
@@ -536,7 +1118,7 @@ def build_sf2_json(art_manifest):
         "trademaps": trademaps,
         "creatures": creatures,
         "artifacts": artifacts,
-        "vessels": vessels,
+        "vessels": clean_vessels,
         "elements": elements,
         "compounds": compounds,
         "crewmembers": crewmembers,
@@ -546,14 +1128,17 @@ def build_sf2_json(art_manifest):
     }
     p = OUT / "data/sf2.json"
     p.write_text(json.dumps(sf2, separators=(",", ":")))
-    print(f"Wrote {p} ({len(systems)} systems, {len(raw_planets)} planets, {len(traders)} traders, {len(creatures)} creatures, {len(nebulae)} nebulae, {len(fluxes)} fluxes)")
+    n_col = sum(1 for s in systems for pl in s["planets"] if pl["colonizable"])
+    n_mkt = sum(1 for t in traders if t["is_market"])
+    print(f"Wrote {p} ({len(systems)} systems, {len(raw_planets)} planets, {n_col} colonizable, {n_mkt} markets, {len(clean_vessels)} vessels)")
 
 
 def main():
     extract_fonts()
     art_manifest = extract_sf2_art()
+    icons = extract_sf2_icons()
     build_sf1_json()
-    build_sf2_json(art_manifest)
+    build_sf2_json(art_manifest, icons)
     print("Asset & catalog build complete.")
 
 
