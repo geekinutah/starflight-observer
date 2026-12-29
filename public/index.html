@@ -1,0 +1,259 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>STARFLIGHT OBSERVER — Interstel Galactic Mainframe</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <a href="#main-console" class="skip-link visually-hidden">Skip to mainframe console</a>
+
+  <header class="bridge-header">
+    <div class="header-top">
+      <div class="brand">
+        <span class="brand-badge" aria-hidden="true">IS</span>
+        <div>
+          <h1 id="main-heading">STARFLIGHT OBSERVER</h1>
+          <p class="subtitle">INTERSTEL GALACTIC SURVEY &amp; BRIDGE MAINFRAME</p>
+        </div>
+      </div>
+
+      <div class="header-controls">
+        <fieldset class="game-switch" aria-label="Select Starflight game">
+          <legend class="visually-hidden">Game Edition</legend>
+          <button type="button" id="btn-game-1" class="bezel-btn" aria-pressed="true">STARFLIGHT I (1986)</button>
+          <button type="button" id="btn-game-2" class="bezel-btn" aria-pressed="false">STARFLIGHT II (1989)</button>
+        </fieldset>
+
+        <button type="button" id="btn-spoilers" class="bezel-btn spoiler-btn" aria-pressed="false">
+          SPOILERS: OFF
+        </button>
+
+        <button type="button" id="btn-crt" class="bezel-btn" aria-pressed="true" title="Toggle subtle CRT scanlines">
+          CRT: ON
+        </button>
+
+        <button type="button" id="btn-credits" class="bezel-btn">
+          CREDITS
+        </button>
+      </div>
+    </div>
+
+    <div class="starport-strip" aria-hidden="true">
+      <img src="assets/sf2/port/00.png" alt="" class="port-banner">
+      <div class="strip-readout">
+        <span id="strip-game-status">ARTH MAINFRAME ONLINE</span>
+        <span id="strip-counts">LOADING SECTOR DATA...</span>
+      </div>
+    </div>
+
+    <nav aria-label="Mainframe sections" class="deck-nav">
+      <div role="tablist" id="main-tablist" aria-label="Encyclopedia views" class="tablist">
+        <button type="button" role="tab" id="tab-starmap" aria-selected="true" tabindex="0">STARMAP</button>
+        <button type="button" role="tab" id="tab-systems" aria-selected="false" tabindex="-1">SYSTEMS &amp; PLANETS</button>
+        <button type="button" role="tab" id="tab-races" aria-selected="false" tabindex="-1">RACES &amp; VESSELS</button>
+        <button type="button" role="tab" id="tab-traders" aria-selected="false" tabindex="-1">TRADERS &amp; ROUTES</button>
+        <button type="button" role="tab" id="tab-xeno" aria-selected="false" tabindex="-1">XENOBIOLOGY &amp; ITEMS</button>
+        <button type="button" role="tab" id="tab-gallery" aria-selected="false" tabindex="-1">ART ARCHIVE</button>
+      </div>
+    </nav>
+  </header>
+
+  <main id="main-console" tabindex="-1">
+    <!-- TAB 1: INTERACTIVE STARMAP -->
+    <div role="tabpanel" id="panel-starmap" aria-labelledby="tab-starmap" class="panel">
+      <div class="panel-inner starmap-layout">
+        <section class="starmap-stage" aria-label="Interactive galactic starmap">
+          <div class="map-toolbar">
+            <div class="map-search">
+              <label for="map-query" class="field-label">LOCATE:</label>
+              <input id="map-query" type="search" placeholder="X,Y / MINERAL / TRADER / LANDMARK" autocomplete="off">
+              <button type="button" id="btn-map-find" class="bezel-btn sm">GO</button>
+              <button type="button" id="btn-map-reset" class="bezel-btn sm">RESET VIEW</button>
+            </div>
+            <div class="map-toggles" role="group" aria-label="Starmap overlays">
+              <button type="button" id="tog-grid" class="chip-btn" aria-pressed="true">GRID</button>
+              <button type="button" id="tog-nebulae" class="chip-btn" aria-pressed="true">NEBULAE</button>
+              <button type="button" id="tog-landmarks" class="chip-btn" aria-pressed="true">LANDMARKS</button>
+              <button type="button" id="tog-routes" class="chip-btn" aria-pressed="true" hidden>TRADE ROUTES</button>
+              <button type="button" id="tog-era" class="chip-btn era-btn" aria-pressed="false" hidden>ERA: PRESENT</button>
+              <button type="button" id="tog-flux" class="chip-btn spoiler-only" aria-pressed="false" hidden>FLUX LINES</button>
+              <button type="button" id="tog-flares" class="chip-btn spoiler-only" aria-pressed="false" hidden>FLARE RISK</button>
+            </div>
+          </div>
+
+          <div class="map-frame">
+            <div class="axis-label axis-top" aria-hidden="true">UPSPIN</div>
+            <div class="map-middle">
+              <div class="axis-label axis-left" aria-hidden="true">OUTWARD</div>
+              <div class="canvas-wrap">
+                <canvas id="starmap-canvas" width="900" height="792" tabindex="0"
+                        aria-label="Interactive Starflight galaxy starmap. Click a star to inspect its system, drag to pan, scroll to zoom."></canvas>
+              </div>
+              <div class="axis-label axis-right" aria-hidden="true">COREWARD</div>
+            </div>
+            <div class="axis-label axis-bottom" aria-hidden="true">DOWNSPIN</div>
+          </div>
+
+          <div class="telemetry-bar" aria-live="polite">
+            <span id="tel-coords">CURSOR X:125 Y:100</span>
+            <span id="tel-hover">HOVER A STAR TO SCAN</span>
+            <span id="tel-zoom">ZOOM 1.0X</span>
+          </div>
+        </section>
+
+        <aside class="sensor-deck" aria-label="Star system and planet sensor readout">
+          <div class="ega-box">
+            <div class="ega-box-title">
+              <span id="sensor-title">SYSTEM SENSORS</span>
+              <span id="sensor-id" class="dim">---</span>
+            </div>
+            <div id="sensor-body" class="sensor-body">
+              <p class="dim">SELECT ANY STAR ON THE STARMAP TO INITIATE ORBITAL SCAN.</p>
+            </div>
+          </div>
+
+          <div class="ega-box planet-box">
+            <div class="ega-box-title">
+              <span id="planet-title">PLANETARY ANALYSIS</span>
+              <span id="planet-orbit-tag" class="dim">NO LOCK</span>
+            </div>
+            <div id="planet-body" class="planet-body">
+              <p class="dim">CHOOSE AN OCCUPIED ORBIT ABOVE TO INSPECT TERRAIN, ATMOSPHERE, MINERALS, AND LIFEFORMS.</p>
+            </div>
+          </div>
+        </aside>
+      </div>
+    </div>
+
+    <!-- TAB 2: SYSTEMS & PLANETS CATALOG -->
+    <div role="tabpanel" id="panel-systems" aria-labelledby="tab-systems" class="panel" hidden="until-found">
+      <div class="panel-inner">
+        <div class="filter-bar">
+          <div class="filter-group">
+            <label for="sys-search" class="field-label">FILTER:</label>
+            <input id="sys-search" type="search" placeholder="COORDS, MINERAL, SURFACE, TRADER..." autocomplete="off">
+          </div>
+          <div class="filter-group">
+            <label for="sys-spectral" class="field-label">CLASS:</label>
+            <select id="sys-spectral">
+              <option value="">ALL CLASSES</option>
+              <option value="O">O — BLUE-WHITE</option>
+              <option value="B">B — BLUE</option>
+              <option value="A">A — WHITE</option>
+              <option value="F">F — YELLOW-WHITE</option>
+              <option value="G">G — YELLOW</option>
+              <option value="K">K — ORANGE</option>
+              <option value="M">M — RED</option>
+            </select>
+          </div>
+          <div class="filter-group">
+            <label for="sys-surface" class="field-label">SURFACE:</label>
+            <select id="sys-surface">
+              <option value="">ALL SURFACES</option>
+              <option value="Molten">MOLTEN</option>
+              <option value="Rocky">ROCKY</option>
+              <option value="Water">WATER</option>
+              <option value="Frozen">FROZEN</option>
+              <option value="Gas Giant">GAS GIANT</option>
+            </select>
+          </div>
+          <span id="sys-count" class="count-pill">0 SYSTEMS</span>
+        </div>
+
+        <div tabindex="0" role="region" aria-labelledby="sys-table-caption" class="table-wrapper">
+          <table class="ega-table" id="systems-table">
+            <caption id="sys-table-caption" class="visually-hidden">Galactic star systems catalog</caption>
+            <thead>
+              <tr>
+                <th scope="col">COORDS</th>
+                <th scope="col">CLASS</th>
+                <th scope="col">PLANETS</th>
+                <th scope="col">SURFACES</th>
+                <th scope="col">KEY MINERALS / NOTES</th>
+                <th scope="col">ACTION</th>
+              </tr>
+            </thead>
+            <tbody id="systems-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+
+    <!-- TAB 3: RACES & VESSELS -->
+    <div role="tabpanel" id="panel-races" aria-labelledby="tab-races" class="panel" hidden="until-found">
+      <div class="panel-inner">
+        <section class="deck-section">
+          <h2 class="section-heading" id="races-heading">SENTIENT SPECIES &amp; ALIEN COMM PROFILES</h2>
+          <div id="races-grid" class="card-grid"></div>
+        </section>
+
+        <section class="deck-section">
+          <h2 class="section-heading">STARSHIP &amp; VESSEL REGISTRY</h2>
+          <div id="vessels-grid" class="vessel-grid"></div>
+        </section>
+      </div>
+    </div>
+
+    <!-- TAB 4: TRADERS & ROUTES -->
+    <div role="tabpanel" id="panel-traders" aria-labelledby="tab-traders" class="panel" hidden="until-found">
+      <div class="panel-inner">
+        <div id="traders-content"></div>
+      </div>
+    </div>
+
+    <!-- TAB 5: XENOBIOLOGY & ITEMS -->
+    <div role="tabpanel" id="panel-xeno" aria-labelledby="tab-xeno" class="panel" hidden="until-found">
+      <div class="panel-inner">
+        <div id="xeno-content"></div>
+      </div>
+    </div>
+
+    <!-- TAB 6: ART ARCHIVE -->
+    <div role="tabpanel" id="panel-gallery" aria-labelledby="tab-gallery" class="panel" hidden="until-found">
+      <div class="panel-inner">
+        <div id="gallery-content"></div>
+      </div>
+    </div>
+  </main>
+
+  <footer class="bridge-footer">
+    <span>STARFLIGHT OBSERVER — DATA EXTRACTED DIRECTLY FROM ORIGINAL 1986 &amp; 1989 BINARIES</span>
+    <span>STARFLIGHT &copy; BINARY SYSTEMS / ELECTRONIC ARTS &bull; REVERSE ENGINEERING BY S-MACKE</span>
+  </footer>
+
+  <!-- CREDITS & ATTRIBUTION DIALOG -->
+  <dialog id="credits-dialog" closedby="any" aria-labelledby="credits-title">
+    <div class="dialog-frame">
+      <div class="ega-box-title">
+        <h1 id="credits-title">INTERSTEL ARCHIVE CREDITS</h1>
+        <form method="dialog">
+          <button type="submit" class="bezel-btn sm" autofocus>CLOSE [ESC]</button>
+        </form>
+      </div>
+      <div class="dialog-body">
+        <p><strong>STARFLIGHT (1986)</strong> AND <strong>STARFLIGHT II: TRADE ROUTES OF THE CLOUD NEBULA (1989)</strong> WERE CREATED BY <strong>BINARY SYSTEMS</strong> (GREG JOHNSON, ROD MCCONNELL, TIM LEE, BOB GONSALVES, ALEC KERCSO, AND TEAM) AND PUBLISHED BY <strong>ELECTRONIC ARTS</strong>.</p>
+        <p>OWN THE ORIGINAL GAMES LEGALLY ON <a href="https://www.gog.com/game/starflight_1_2" target="_blank" rel="noopener noreferrer">GOG.COM</a>.</p>
+        <p>THE FORTH DISASSEMBLY, DATA EXTRACTORS, AND TECHNICAL RESEARCH POWERING THIS ENCYCLOPEDIA ARE BUILT UPON THE WORK OF <strong>SEBASTIAN MACKE</strong> (<a href="https://github.com/s-macke/starflight-reverse" target="_blank" rel="noopener noreferrer">S-MACKE/STARFLIGHT-REVERSE</a>).</p>
+        <p class="dim">ALL STAR COORDINATES, PLANET TEMPLATES, VESSEL SCAN TABLES, NEBULAE, FLUX ROUTES, HUFFMAN-COMPRESSED DIALOGUE, PIXEL FONTS, AND VGA PORTRAITS ARE EXTRACTED DIRECTLY FROM ORIGINAL DOS GAME FILES.</p>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- ASSET / PORTRAIT LIGHTBOX DIALOG -->
+  <dialog id="lightbox-dialog" closedby="any" aria-labelledby="lightbox-title">
+    <div class="dialog-frame">
+      <div class="ega-box-title">
+        <h1 id="lightbox-title">VISUAL SCAN</h1>
+        <form method="dialog">
+          <button type="submit" class="bezel-btn sm" autofocus>CLOSE [ESC]</button>
+        </form>
+      </div>
+      <div id="lightbox-body" class="dialog-body lightbox-body"></div>
+    </div>
+  </dialog>
+
+  <script type="module" src="app.js"></script>
+</body>
+</html>
