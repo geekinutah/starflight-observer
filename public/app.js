@@ -154,6 +154,8 @@ function selectGame(g) {
   const totalPlanets = data.systems.reduce((acc, s) => acc + s.planets.length, 0);
   $("strip-game-status").textContent = `${data.title} (${data.year})`;
   $("strip-counts").textContent = `SYSTEMS: ${data.systems.length} | PLANETS: ${totalPlanets} | VESSELS: ${data.vessels.length}`;
+  const banner = document.querySelector(".port-banner");
+  if (banner) banner.src = g === 1 ? "assets/sf1/scenes/tport.png" : "assets/sf2/port/00.png";
 
   // Select home Starport system: SF1 Arth (125, 100), SF2 Starport (35, 73)
   const homeX = g === 1 ? 125 : 35;
@@ -1336,7 +1338,7 @@ function renderRacesAndVessels() {
   if (!data) return;
 
   if (data.game === 1) {
-    $("races-heading").textContent = "STARFLIGHT I — SENTIENT SPECIES";
+    $("races-heading").textContent = "STARFLIGHT I — SENTIENT SPECIES & ALIEN COMM PORTRAITS";
     $("races-grid").innerHTML = data.races.map((r) => `
       <article class="entry-card">
         <div class="entry-card-head">
@@ -1344,7 +1346,12 @@ function renderRacesAndVessels() {
           <span class="dim">${esc(r.disposition)}</span>
         </div>
         <div class="entry-card-body">
-          <p>${esc(r.summary)}</p>
+          ${r.pic_src ? `<div class="portrait-row">
+            <button type="button" class="pixel-art-btn" data-zoom-src="${esc(r.pic_src)}" data-zoom-title="SF1 COMM: ${esc(r.name)}">
+              <img src="${esc(r.pic_src)}" alt="${esc(r.name)} 1986 comm portrait" class="pixel-art" loading="lazy">
+            </button>
+            <p style="margin:0">${esc(r.summary)}</p>
+          </div>` : `<p>${esc(r.summary)}</p>`}
           <div class="tag-row">
             <button type="button" class="bezel-btn sm" data-jump-xy="${r.home[0]},${r.home[1]}">
               LOCATE SECTOR (${r.home[0]}, ${r.home[1]})
@@ -1356,6 +1363,7 @@ function renderRacesAndVessels() {
     for (const b of $("races-grid").querySelectorAll("[data-jump-xy]")) {
       b.addEventListener("click", () => locateOnMap(b.dataset.jumpXy));
     }
+    wireZoomButtons($("races-grid"));
   } else {
     $("races-heading").textContent = "STARFLIGHT II — ALIEN COMM PORTRAITS (CPICS.VGA) & CREW RACES";
     const cpics = data.art.cpics || [];
@@ -1621,9 +1629,9 @@ function renderXenoTab() {
 // --------------------------------------------------------------- Art Archive
 
 function renderGalleryTab() {
-  const sf2 = state.data[2];
-  if (!sf2 || !sf2.art) return;
-  const art = sf2.art;
+  const data = activeData();
+  if (!data || !data.art) return;
+  const art = data.art;
   const box = $("gallery-content");
 
   const section = (title, items, wide = false) => `
@@ -1631,7 +1639,7 @@ function renderGalleryTab() {
       <h2 class="section-heading">${esc(title)} (${items.length})</h2>
       <div class="gallery-grid${wide ? " wide" : ""}">
         ${items.map((it) => {
-          const cap = it.label ? `${it.label} (#${String(it.idx).padStart(2, "0")})` : `#${String(it.idx).padStart(2, "0")} (${it.w}x${it.h})`;
+          const cap = it.label ? `${it.label}` : `#${String(it.idx).padStart(2, "0")} (${it.w}x${it.h})`;
           return `
             <div class="gallery-item">
               <button type="button" class="pixel-art-btn" data-zoom-src="${esc(it.src)}" data-zoom-title="${esc(title)}: ${esc(cap)}">
@@ -1643,14 +1651,25 @@ function renderGalleryTab() {
       </div>
     </section>`;
 
-  box.innerHTML = `
-    <p class="dim" style="margin-top:0">DECODED DIRECTLY FROM STARFLIGHT II'S 1989 .VGA AND .RAW FILES THROUGH R2.OVL'S EXACT MODE 13H PALETTE TABLE (0x05E6) AND BIGPAL 206-COLOR VGA DAC. CLICK ANY FRAME TO INSPECT.</p>
-    ${section("TITLE, ENDING & STARPORT SCENES", [...art.splsh, ...art.endpic, ...art.port], true)}
-    ${section("ALIEN COMM PORTRAITS (CPICS.VGA)", art.cpics)}
-    ${section("TRADER PORTRAITS (TRPICS.VGA)", art.trpics)}
-    ${section("TRADE ITEMS & SCENE ART (STRPICS.RAW)", art.strpics)}
-    ${section("ANIMATION & SPACE SPRITES (ANIM.RAW / STARS.VGA)", [...art.anim, ...art.stars])}
-  `;
+  if (data.game === 1) {
+    box.innerHTML = `
+      <p class="dim" style="margin-top:0">DECODED DIRECTLY FROM STARFLIGHT I'S ORIGINAL 1986 .HYBRID, .EGARUNBIT, VES-BLT, AND ICON1:1 BINARY FILES USING C&gt;EGA COLOR TABLES. CLICK ANY FRAME TO INSPECT.</p>
+      ${section("STARFLIGHT I — STARPORT & COMMENDATION SCENES", art.scenes, true)}
+      ${section("STARFLIGHT I — ALIEN COMM PORTRAITS (*-CPIC)", art.cpics)}
+      ${section("STARFLIGHT I — CREW PERSONNEL PORTRAITS (*-PIC)", art.crew)}
+      ${section("STARFLIGHT I — VESSEL SENSOR SILHOUETTES (VES-BLT)", art.vessels)}
+      ${section("STARFLIGHT I — SURFACE & LIFEFORM ICONS (ICON1:1)", art.icons)}
+    `;
+  } else {
+    box.innerHTML = `
+      <p class="dim" style="margin-top:0">DECODED DIRECTLY FROM STARFLIGHT II'S 1989 .VGA AND .RAW FILES THROUGH R2.OVL'S EXACT MODE 13H PALETTE TABLE (0x05E6) AND BIGPAL 206-COLOR VGA DAC. CLICK ANY FRAME TO INSPECT.</p>
+      ${section("TITLE, ENDING & STARPORT SCENES", [...art.splsh, ...art.endpic, ...art.port], true)}
+      ${section("ALIEN COMM PORTRAITS (CPICS.VGA)", art.cpics)}
+      ${section("TRADER PORTRAITS (TRPICS.VGA)", art.trpics)}
+      ${section("TRADE ITEMS & SCENE ART (STRPICS.RAW)", art.strpics)}
+      ${section("ANIMATION & SPACE SPRITES (ANIM.RAW / STARS.VGA)", [...art.anim, ...art.stars])}
+    `;
+  }
   wireZoomButtons(box);
 }
 

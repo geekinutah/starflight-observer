@@ -824,7 +824,182 @@ SF2_LANDMARKS = [
 
 # ----------------------------------------------------------- JSON builders
 
-def build_sf1_json():
+# Exact SF1 C>EGA color remap from starflt1-out/starflt.c (0x4fbb -> 0x4fcd)
+SF1_W4FBB = [0x0, 0x2, 0x1, 0x9, 0x4, 0x6, 0x8, 0xA, 0x5, 0x7, 0xB, 0x3, 0xE, 0xC, 0xD, 0xF]
+SF1_W4FCD = [0x0, 0x1, 0x2, 0xA, 0x4, 0x5, 0x6, 0x7, 0x8, 0xB, 0x3, 0x9, 0xC, 0x6, 0xE, 0xF]
+SF1_C_TO_EGA = {SF1_W4FBB[i]: SF1_W4FCD[i] for i in range(16)}
+
+
+def decode_sf1_hybrid(raw: bytes) -> tuple[int, int, bytes]:
+    """Decode Starflight 1 .HYBRID multi-layer EGA image (BLT-OV.c DrawHYBRID)."""
+    _, h, w, n_layers = struct.unpack_from("<HBBB", raw, 0)
+    grid = [[0] * w for _ in range(h)]
+    pos = 5
+    for _ in range(n_layers):
+        flen, col_raw, is_rle = struct.unpack_from("<HBB", raw, pos)
+        ega_col = SF1_C_TO_EGA.get(col_raw & 0x0F, col_raw & 0x0F)
+        payload = raw[pos + 4 : pos + flen]
+        if is_rle:
+            cnt = struct.unpack_from("<H", payload, 0)[0]
+            runs = payload[2 : 2 + cnt]
+            px = 0
+            for idx, rlen in enumerate(runs):
+                if (idx & 1) == 0:  # .EGARUNBIT: even index DRAWS, odd index SKIPS
+                    for k in range(rlen):
+                        p = px + k
+                        if p < w * h:
+                            grid[p // w][p % w] = ega_col
+                px += rlen
+        else:
+            # Raw {BLT} 1-bit MSB-first 16-bit big-endian words (BLTFRAME)
+            bit_idx = 0
+            total = w * h
+            for wi in range(0, len(payload) - 1, 2):
+                word = struct.unpack_from("<H", payload, wi)[0]
+                for b in range(15, -1, -1):
+                    if bit_idx >= total:
+                        break
+                    if (word >> b) & 1:
+                        grid[bit_idx // w][bit_idx % w] = ega_col
+                    bit_idx += 1
+        pos += flen
+
+    # Render at 2:1 horizontal EGA 160x200 pixel aspect ratio (e.g. 72x120 -> 144x120)
+    out_w = w * 2
+    rgb = bytearray(out_w * h * 3)
+    for y in range(h):
+        for x in range(w):
+            r, g, b = EGA16_RGB[grid[y][x] & 0x0F]
+            for dx in (0, 1):
+                o = (y * out_w + x * 2 + dx) * 3
+                rgb[o], rgb[o + 1], rgb[o + 2] = r, g, b
+    return out_w, h, bytes(rgb)
+
+
+def extract_sf1_art() -> dict:
+    """Extract all Starflight 1 (1986) HYBRID comm portraits, scenes, and ICON1:1 icons."""
+    f1 = cw.game_files(1)
+    cpic_specs = [
+        (0x06, 1,  "elo", "ELOWAN"),
+        (0x08, 2,  "gaz", "GAZURTOID"),
+        (0x09, 3,  "mec", "MECHAN"),
+        (0x15, 4,  "mys", "MYSTERION"),
+        (0x1E, 5,  "nom", "NOMAD"),
+        (0x1F, 6,  "spe", "SPEMIN"),
+        (0x21, 7,  "thr", "THRYNN"),
+        (0x25, 8,  "vel", "VELOX"),
+        (0x26, 10, "vpr", "VELOX PROBE"),
+        (0x27, 11, "min", "MINSTREL"),
+        (0x8E, 21, "cop", "INTERSTEL POLICE"),
+    ]
+    cpics = []
+    for idx, (fid, race_id, slug, label) in enumerate(cpic_specs):
+        w, h, rgb = decode_sf1_hybrid(f1.file(fid))
+        rel = f"assets/sf1/cpics/{slug}.png"
+        write_png(OUT / rel, w, h, rgb)
+        cpics.append({"idx": idx, "race_id": race_id, "src": rel, "w": w, "h": h, "label": label})
+
+    # Scenes: combined Starport (TPORT + BPORT) + Interstel Medallion
+    tw, th, trgb = decode_sf1_hybrid(f1.file(0x2C))
+    bw, bh, brgb = decode_sf1_hybrid(f1.file(0x31))
+    mw, mh, mrgb = decode_sf1_hybrid(f1.file(0x3C))
+
+    write_png(OUT / "assets/sf1/scenes/starport.png", tw, th + bh, trgb + brgb)
+    write_png(OUT / "assets/sf1/scenes/tport.png", tw, th, trgb)
+    write_png(OUT / "assets/sf1/scenes/bport.png", bw, bh, brgb)
+    write_png(OUT / "assets/sf1/scenes/med.png", mw, mh, mrgb)
+    scenes = [
+        {"idx": 0, "src": "assets/sf1/scenes/starport.png", "w": tw, "h": th + bh, "label": "STARPORT CORRIDOR (FULL)"},
+        {"idx": 1, "src": "assets/sf1/scenes/tport.png",    "w": tw, "h": th,      "label": "STARPORT UPPER (TPORT-PIC)"},
+        {"idx": 2, "src": "assets/sf1/scenes/bport.png",    "w": bw, "h": bh,      "label": "STARPORT LOWER (BPORT-PIC)"},
+        {"idx": 3, "src": "assets/sf1/scenes/med.png",      "w": mw, "h": mh,      "label": "INTERSTEL MEDALLION (MED-PIC)"},
+    ]
+
+    # Crew Personnel Portraits (0x7d..0x81, PERSONNEL-OV.c WEB45: WBLT=54, LBLT=100, .EGARUNBIT, GREY2)
+    crew_specs = [
+        (0x7D, "hum", "HUMAN CREW (HUM-PIC)"),
+        (0x7E, "vel", "VELOX CREW (VEL-PIC)"),
+        (0x7F, "thr", "THRYNN CREW (THR-PIC)"),
+        (0x80, "elo", "ELOWAN CREW (ELO-PIC)"),
+        (0x81, "and", "ANDROID CREW (AND-PIC)"),
+    ]
+    crew = []
+    CW, CH = 54, 98
+    for idx, (fid, slug, label) in enumerate(crew_specs):
+        raw_c = f1.file(fid)
+        cnt = struct.unpack_from("<H", raw_c, 0)[0]
+        runs = raw_c[2 : 2 + cnt]
+        grid = [[0] * CW for _ in range(CH)]
+        px = 0
+        for ri, rlen in enumerate(runs):
+            if (ri & 1) == 1:
+                for k in range(rlen):
+                    p = px + k
+                    if p < CW * CH:
+                        grid[p // CW][p % CW] = 1
+            px += rlen
+        out_w = CW * 2
+        rgb = make_sensor_bg(out_w, CH, step=8)
+        for y in range(CH):
+            for x in range(CW):
+                if grid[y][x]:
+                    is_edge = (
+                        x == 0 or x == CW - 1 or y == 0 or y == CH - 1
+                        or not grid[y][x - 1] or not grid[y][x + 1]
+                        or not grid[y - 1][x] or not grid[y + 1][x]
+                    )
+                    col = (0xFF, 0xFF, 0xFF) if is_edge else (0xAA, 0xAA, 0xAA)
+                    for dx in (0, 1):
+                        o = (y * out_w + x * 2 + dx) * 3
+                        rgb[o], rgb[o + 1], rgb[o + 2] = col
+        rel = f"assets/sf1/crew/{slug}.png"
+        write_png(OUT / rel, out_w, CH, bytes(rgb))
+        crew.append({"idx": idx, "src": rel, "w": out_w, "h": CH, "label": label})
+
+    # SF1 ICON1:1 (file 0x3e, 50 icons, 18 bytes = 2x [color_raw + 8 rows])
+    raw_ic = f1.file(0x3E)
+    raw_inames = f1.file(0x41)
+    # Record 0 in SF1 ICON-NAME is 32 bytes (5 trailing padding spaces), then 27 bytes each
+    inames = {}
+    if len(raw_inames) >= 32:
+        inames[0] = raw_inames[0:32].decode("latin1", errors="replace").strip("\x00 .")
+        pos_n = 32
+        idx_n = 1
+        while pos_n + 27 <= len(raw_inames):
+            s = raw_inames[pos_n : pos_n + 27].decode("latin1", errors="replace").strip("\x00 .")
+            if s:
+                inames[idx_n] = s
+            pos_n += 27
+            idx_n += 1
+    icons = []
+    for idx in range(len(raw_ic) // 18):
+        rec = raw_ic[idx * 18 : (idx + 1) * 18]
+        rgb = bytearray(8 * 8 * 3)
+        # Mid-slate background so both bright EGA layers and black-silhouette layers stay legible
+        for p in range(64):
+            rgb[p * 3] = 0x22
+            rgb[p * 3 + 1] = 0x36
+            rgb[p * 3 + 2] = 0x4E
+        for layer in (0, 1):
+            col = SF1_C_TO_EGA.get(rec[layer * 9] & 0x0F, rec[layer * 9] & 0x0F)
+            cr, cg, cb = EGA16_RGB[col]
+            rows = rec[layer * 9 + 1 : layer * 9 + 9]
+            for y in range(8):
+                b = rows[y]
+                for x in range(8):
+                    if (b >> (7 - x)) & 1:
+                        o = (y * 8 + x) * 3
+                        rgb[o], rgb[o + 1], rgb[o + 2] = cr, cg, cb
+        nw, nh, scaled = scale_rgb(bytes(rgb), 8, 8, 3, 3)
+        rel = f"assets/sf1/icons/{idx:02d}.png"
+        write_png(OUT / rel, nw, nh, scaled)
+        icons.append({"idx": idx, "src": rel, "w": nw, "h": nh, "label": inames.get(idx, f"ICON #{idx:02d}")})
+
+    print(f"Extracted SF1 HYBRID art -> {len(cpics)} comm portraits, {len(scenes)} scenes, {len(crew)} crew, {len(icons)} icons")
+    return {"cpics": cpics, "scenes": scenes, "crew": crew, "icons": icons}
+
+
+def build_sf1_json(sf1_art):
     data_h = (REVERSE / "starflt1-out/data.h").read_text()
     starsys_h = (REVERSE / "starflt1-out/data/starsystem.h").read_text()
 
@@ -921,6 +1096,15 @@ def build_sf1_json():
             "planets": pls,
         })
 
+    cpic_by_race = {c["race_id"]: c["src"] for c in sf1_art["cpics"]}
+    sf1_races = [dict(r, pic_src=cpic_by_race.get(r["id"])) for r in SF1_RACES]
+
+    sf1_art_full = dict(sf1_art)
+    sf1_art_full["vessels"] = [
+        {"idx": v["idx"], "src": v["sprite"], "w": 188, "h": 122, "label": f"{v['faction']} (#{v['idx']})"}
+        for v in clean_vessels if v.get("sprite")
+    ]
+
     sf1 = {
         "game": 1,
         "title": "STARFLIGHT I",
@@ -931,11 +1115,12 @@ def build_sf1_json():
         "nebulae": nebulae,
         "fluxes": fluxes,
         "landmarks": SF1_LANDMARKS,
-        "races": SF1_RACES,
+        "races": sf1_races,
         "vessels": clean_vessels,
         "elements": elements,
         "compounds": compounds,
         "cmap": cmap,
+        "art": sf1_art_full,
     }
     p = OUT / "data/sf1.json"
     p.parent.mkdir(parents=True, exist_ok=True)
@@ -1135,9 +1320,10 @@ def build_sf2_json(art_manifest, icons):
 
 def main():
     extract_fonts()
+    sf1_art = extract_sf1_art()
     art_manifest = extract_sf2_art()
     icons = extract_sf2_icons()
-    build_sf1_json()
+    build_sf1_json(sf1_art)
     build_sf2_json(art_manifest, icons)
     print("Asset & catalog build complete.")
 
