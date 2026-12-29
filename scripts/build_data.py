@@ -318,19 +318,22 @@ SF1_RACES = [
 
 SF1_LANDMARKS = [
     {"name": "ARTH (STARPORT)", "x": 125, "y": 100, "orbit": 1, "spoiler": False, "note": "Homeworld of the Arth colonists and Interstel Starport."},
-    {"name": "HEAVEN", "x": 146, "y": 115, "orbit": 3, "spoiler": True, "note": "Ancient colony site with critical ruins."},
-    {"name": "MARS (OLD EMPIRE)", "x": 54, "y": 203, "orbit": 4, "spoiler": True, "note": "Fourth planet of Sol — key plot discovery."},
-    {"name": "EARTH (SOL)", "x": 54, "y": 203, "orbit": 3, "spoiler": True, "note": "Lost cradle of humanity in the Sol system."},
-    {"name": "CRYSTAL PLANET", "x": 173, "y": 87, "orbit": 1, "spoiler": True, "note": "The source of the flaring star catastrophe."},
-    {"name": "UHLEK BRAIN WORLD", "x": 202, "y": 57, "orbit": 1, "spoiler": True, "note": "Central nexus of the Uhlek swarm."},
+    {"name": "HEAVEN (MECHANS)", "x": 145, "y": 107, "orbit": 4, "spoiler": True, "note": "Mechan-guarded Noah 9 colony site (Planet 4)."},
+    {"name": "EARTH & MARS (SOL)", "x": 215, "y": 86, "orbit": 3, "spoiler": True, "note": "Lost cradle of humanity — Hypercube on Earth (orbit 3), Ring Device on Mars (orbit 4)."},
+    {"name": "NEW SCOTLAND", "x": 180, "y": 124, "orbit": 2, "spoiler": True, "note": "Site of the Rod Device and Captain Harrison's trail."},
+    {"name": "HARRISON'S BASE", "x": 81, "y": 98, "orbit": 1, "spoiler": True, "note": "Captain Harrison's hidden base holding the Velox Ellipsoid."},
+    {"name": "UHLEK BRAIN WORLD", "x": 55, "y": 32, "orbit": 2, "spoiler": True, "note": "Central hive nexus of the Uhlek swarm."},
+    {"name": "AKTERON 6", "x": 165, "y": 84, "orbit": 6, "spoiler": True, "note": "Institute report detailing the true nature of the Crystal Planet."},
+    {"name": "CRYSTAL PLANET", "x": 192, "y": 152, "orbit": 1, "spoiler": True, "note": "The source of the flaring star catastrophe and final mission nexus."},
 ]
 
 SF2_LANDMARKS = [
     {"name": "ARTH (STARPORT)", "x": 125, "y": 100, "orbit": 1, "spoiler": False, "note": "Interstel Starport — base of operations in the Cloud Nebula era."},
-    {"name": "HALLS OF MEMORY", "x": 133, "y": 218, "orbit": 1, "spoiler": True, "note": "Ancient archive holding the memory of the Cloud Nebula's origin."},
-    {"name": "DWEENLE", "x": 138, "y": 195, "orbit": 1, "spoiler": True, "note": "Home of the Dweenle."},
-    {"name": "SHYNEUM PLANET", "x": 116, "y": 144, "orbit": 1, "spoiler": True, "note": "Rare Shyneum source deep inside the Cloud Nebula."},
-    {"name": "UHL", "x": 126, "y": 138, "orbit": 1, "spoiler": True, "note": "Heart of the Uhl stronghold in the center of the Cloud Nebula."},
+    {"name": "TIME ANOMALY", "x": 244, "y": 149, "orbit": 0, "spoiler": True, "note": "Temporal gateway between the Present and the Past — raise shields before crossing."},
+    {"name": "PAST DWEENLE", "x": 54, "y": 195, "orbit": 6, "spoiler": True, "note": "Dweenle homeworld in the Past era; trades ancient knowledge for a Nid Berry Bush."},
+    {"name": "HALLS OF MEMORY", "x": 131, "y": 219, "orbit": 7, "spoiler": True, "note": "Ancient Leghk archive (Past era) granting the unfinished Uhl Weapon and Data Cube."},
+    {"name": "GORZEK", "x": 28, "y": 79, "orbit": 7, "spoiler": True, "note": "Home of Gorzek, who joins the Leghk device to complete the Uhl Weapon."},
+    {"name": "UHL STRONGHOLD", "x": 117, "y": 153, "orbit": 2, "spoiler": True, "note": "Stronghold of the Umanu fleet and the Uhl Brain deep inside the Cloud Nebula."},
 ]
 
 
@@ -459,6 +462,9 @@ def build_sf2_json(art_manifest):
     traders = parse_c_structs(data_h, "traders")
     creatures = parse_c_structs(data_h, "creatures")
     trademaps = parse_c_structs(data_h, "trademaps")
+    for tm in trademaps:
+        # Trade map leg endpoints are stored in hyperspace units (sector * 8)
+        tm["legs"] = [v >> 3 for v in tm.get("legs", [])]
     crewmembers = parse_c_structs(data_h, "crewmembers")
     regions = parse_c_structs(data_h, "regions")
     cmap = parse_c_cmap(data_h)

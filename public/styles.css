@@ -57,9 +57,9 @@ html, body {
   background: var(--surface);
   color: var(--text);
   font-family: var(--font-body);
-  font-size: 13px;
+  font-size: 14px;
   line-height: 1.55;
-  letter-spacing: 0.04em;
+  letter-spacing: 0.05em;
   text-transform: uppercase;
   image-rendering: pixelated;
   -webkit-font-smoothing: none;
@@ -77,8 +77,8 @@ body.crt-on::after {
     to bottom,
     transparent 0px,
     transparent 2px,
-    rgba(0, 0, 0, 0.22) 2px,
-    rgba(0, 0, 0, 0.22) 4px
+    rgba(0, 0, 0, 0.13) 2px,
+    rgba(0, 0, 0, 0.13) 4px
   );
 }
 
@@ -395,13 +395,17 @@ main {
 
 input[type="search"], select {
   font-family: var(--font-body);
-  font-size: 11px;
+  font-size: 12px;
   text-transform: uppercase;
   background: var(--ega-black);
   color: var(--ega-yellow);
   border: 2px solid var(--ega-cyan);
   padding: 5px 8px;
   min-block-size: 30px;
+}
+
+input[type="search"] {
+  min-width: 260px;
 }
 
 input[type="search"]::placeholder {
@@ -417,12 +421,13 @@ input[type="search"]::placeholder {
 .chip-btn {
   appearance: none;
   font-family: var(--font-body);
-  font-size: 10px;
+  font-size: 11px;
   text-transform: uppercase;
+  letter-spacing: 0.05em;
   background: var(--ega-black);
   color: var(--ega-lgrey);
   border: 2px solid var(--ega-dgrey);
-  padding: 4px 8px;
+  padding: 4px 9px;
   min-block-size: 28px;
   cursor: pointer;
 }
@@ -711,6 +716,10 @@ input[type="search"]::placeholder {
 
 .ega-table tbody tr:hover {
   background: #001144;
+}
+
+#systems-table tbody tr {
+  cursor: pointer;
 }
 
 @container (width < 640px) {

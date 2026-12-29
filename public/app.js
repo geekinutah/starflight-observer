@@ -141,6 +141,7 @@ async function init() {
 
 function selectGame(g) {
   state.game = g;
+  state.hoveredSystem = null;
   state.highlightIds.clear();
   state.focusedRoute = null;
   state.era = "present";
@@ -162,8 +163,12 @@ function selectGame(g) {
   $("strip-game-status").textContent = `${data.title} (${data.year})`;
   $("strip-counts").textContent = `SYSTEMS: ${data.systems.length} | PLANETS: ${totalPlanets} | VESSELS: ${data.vessels.length}`;
 
-  // Select Arth (125, 100) by default
-  const arth = data.systems.find((s) => s.x === 125 && s.y === 100) || data.systems[0];
+  // Select Arth (125, 100) or the nearest system to Starport by default
+  const arth =
+    data.systems.find((s) => s.x === 125 && s.y === 100) ||
+    data.systems.reduce((best, s) =>
+      Math.hypot(s.x - 125, s.y - 100) < Math.hypot(best.x - 125, best.y - 100) ? s : best
+    );
   resetView();
   selectSystem(arth, 1);
 
@@ -327,7 +332,7 @@ function openLightbox(title, src, caption) {
 
 // --------------------------------------------------------------- Starmap
 
-const PAD_L = 44, PAD_R = 16, PAD_T = 16, PAD_B = 30;
+const PAD_L = 48, PAD_R = 18, PAD_T = 22, PAD_B = 28;
 
 function resetView() {
   state.view = { zoom: 1, cx: 125, cy: 110 };
@@ -451,14 +456,26 @@ function drawStarmap() {
       ctx.strokeStyle = col;
       ctx.lineWidth = state.focusedRoute === idx ? 3 : 1.75;
       const legs = tm.legs || [];
+      const stops = [];
       for (let i = 0; i < tm.nlegs && i * 4 + 3 < legs.length; i++) {
-        const [x1, y1] = gameToCanvas(legs[i * 4], legs[i * 4 + 1], W, H);
-        const [x2, y2] = gameToCanvas(legs[i * 4 + 2], legs[i * 4 + 3], W, H);
-        if (legs[i * 4] === 0 && legs[i * 4 + 1] === 0) continue;
+        const lx1 = legs[i * 4], ly1 = legs[i * 4 + 1];
+        const lx2 = legs[i * 4 + 2], ly2 = legs[i * 4 + 3];
+        if ((lx1 === 0 && ly1 === 0) || (lx2 === 0 && ly2 === 0)) continue;
+        const [x1, y1] = gameToCanvas(lx1, ly1, W, H);
+        const [x2, y2] = gameToCanvas(lx2, ly2, W, H);
         ctx.beginPath();
         ctx.moveTo(x1, y1);
         ctx.lineTo(x2, y2);
         ctx.stroke();
+        stops.push([x1, y1], [x2, y2]);
+      }
+      if (state.focusedRoute === idx) {
+        ctx.fillStyle = col;
+        for (const [sx, sy] of stops) {
+          ctx.beginPath();
+          ctx.arc(sx, sy, 5, 0, Math.PI * 2);
+          ctx.fill();
+        }
       }
     });
   }
@@ -509,20 +526,28 @@ function drawStarmap() {
 
   // 6. Landmarks
   if (state.layers.landmarks) {
-    ctx.font = '11px "Starflight", monospace';
+    ctx.save();
+    ctx.font = '12px "Starflight", monospace';
+    ctx.textAlign = "left";
     ctx.textBaseline = "middle";
     for (const lm of data.landmarks) {
       if (lm.spoiler && !state.spoilers) continue;
       const [px, py] = gameToCanvas(lm.x, lm.y, W, H);
-      ctx.fillStyle = "rgba(0,0,0,0.82)";
       const tw = ctx.measureText(lm.name).width;
-      ctx.fillRect(px + 8, py - 8, tw + 6, 15);
+      const boxW = tw + 8;
+      let bx = px + 9;
+      if (bx + boxW > PAD_L + pw - 2) bx = px - boxW - 9;
+      bx = Math.max(PAD_L + 2, bx);
+      const by = Math.max(PAD_T + 2, Math.min(PAD_T + ph - 18, py - 8));
+      ctx.fillStyle = "rgba(0,0,0,0.88)";
+      ctx.fillRect(bx, by, boxW, 16);
       ctx.strokeStyle = lm.spoiler ? "#ff5555" : "#55ffff";
       ctx.lineWidth = 1;
-      ctx.strokeRect(px + 8, py - 8, tw + 6, 15);
+      ctx.strokeRect(bx, by, boxW, 16);
       ctx.fillStyle = lm.spoiler ? "#ffff55" : "#55ffff";
-      ctx.fillText(lm.name, px + 11, py);
+      ctx.fillText(lm.name, bx + 4, by + 9);
     }
+    ctx.restore();
   }
 
   // 7. Hovered reticle
@@ -551,15 +576,16 @@ function drawStarmap() {
   ctx.restore();
 
   // Outer axis ticks & coordinate numbers
+  ctx.save();
   ctx.fillStyle = "#aaaaaa";
-  ctx.font = '10px "Starflight", monospace';
+  ctx.font = '11px "Starflight", monospace';
   ctx.textAlign = "center";
   ctx.textBaseline = "top";
   const step = state.view.zoom >= 2.2 ? 10 : 20;
   for (let x = 0; x <= 250; x += step) {
     const [px] = gameToCanvas(x, 0, W, H);
     if (px >= PAD_L - 4 && px <= PAD_L + pw + 4) {
-      ctx.fillText(String(x).padStart(3, "0"), px, PAD_T + ph + 8);
+      ctx.fillText(String(x).padStart(3, "0"), px, PAD_T + ph + 7);
     }
   }
   ctx.textAlign = "right";
@@ -567,9 +593,10 @@ function drawStarmap() {
   for (let y = 0; y <= 220; y += step) {
     const [, py] = gameToCanvas(0, y, W, H);
     if (py >= PAD_T - 4 && py <= PAD_T + ph + 4) {
-      ctx.fillText(String(y).padStart(3, "0"), PAD_L - 6, py);
+      ctx.fillText(String(y).padStart(3, "0"), PAD_L - 7, py);
     }
   }
+  ctx.restore();
 
   // Crisp inner border
   ctx.strokeStyle = "#00aaaa";
@@ -643,9 +670,11 @@ function setupCanvasEvents() {
     const near = findNearestSystem(gx, gy);
     if (near !== state.hoveredSystem) {
       state.hoveredSystem = near;
-      $("tel-hover").textContent = near
-        ? `LOCK: ${near.spectral}-CLASS (${near.x},${near.y}) — ${near.planets.length} PLANET${near.planets.length === 1 ? "" : "S"}`
-        : "HOVER A STAR TO SCAN";
+      if (near) {
+        updateLockReadout(near, "SCAN");
+      } else {
+        updateLockReadout(state.selectedSystem, "LOCK");
+      }
       drawStarmap();
     }
   });
@@ -730,8 +759,16 @@ function locateOnMap(raw) {
     if (s) {
       state.highlightIds.add(s.id);
       focusSystem(s, lm.orbit);
-      return;
+    } else {
+      window._activateTab("tab-starmap");
+      state.view.zoom = Math.max(state.view.zoom, 2.2);
+      state.view.cx = lm.x;
+      state.view.cy = lm.y;
+      clampView();
+      updateZoomReadout();
+      drawStarmap();
     }
+    return;
   }
 
   // Search systems by spectral class, mineral, surface, or SF2 trader name
@@ -771,6 +808,12 @@ function focusSystem(sys, orbit = null) {
 
 // --------------------------------------------------------------- Sensor Deck
 
+function updateLockReadout(sys, prefix = "LOCK") {
+  $("tel-hover").textContent = sys
+    ? `${prefix}: ${sys.spectral}-CLASS (${sys.x}, ${sys.y}) — ${sys.planets.length} PLANET${sys.planets.length === 1 ? "" : "S"}`
+    : "HOVER A STAR TO SCAN";
+}
+
 function selectSystem(sys, preferredOrbit = null) {
   state.selectedSystem = sys;
   if (!sys || !sys.planets.length) {
@@ -780,6 +823,7 @@ function selectSystem(sys, preferredOrbit = null) {
   } else {
     state.selectedPlanetOrbit = sys.planets[0].orbit;
   }
+  updateLockReadout(sys, "LOCK");
   renderSensorDeck();
 }
 
@@ -798,7 +842,7 @@ function renderSensorDeck() {
       ? (s.flaredate < 0
           ? `<span class="warn">IMMINENT / FLARING (${s.flaredate})</span>`
           : `STARDATE +${s.flaredate}`)
-      : `<span class="dim">[CLASSIFIED — ENABLE OVERRIDE]</span>`;
+      : `<span class="dim">(CLASSIFIED — ENABLE OVERRIDE)</span>`;
     extraRows = `<dt>FLARE STATUS</dt><dd>${flareText}</dd>`;
   } else {
     const status = !s.present
@@ -1033,12 +1077,12 @@ function renderSystemsTable() {
       if (data.game === 2 && p.trader) traders.add(traderName(data, p.trader));
     }
     const notes = [
-      ...[...traders].map((t) => `[TRADER: ${t}]`),
+      ...[...traders].map((t) => `(TRADER: ${t})`),
       ...[...mins].slice(0, 4),
     ].join(", ") || "---";
 
     return `
-      <tr>
+      <tr data-row-sys="${esc(s.id)}">
         <th scope="row">${String(s.x).padStart(3, "0")}, ${String(s.y).padStart(3, "0")}</th>
         <td style="color:${s.color}">${esc(s.spectral)}</td>
         <td>${s.planets.length}</td>
@@ -1049,9 +1093,9 @@ function renderSystemsTable() {
   }).join("");
 
   $("systems-tbody").innerHTML = html;
-  for (const btn of $("systems-tbody").querySelectorAll("[data-jump-sys]")) {
-    btn.addEventListener("click", () => {
-      const s = data.systems.find((x) => x.id === btn.dataset.jumpSys);
+  for (const row of $("systems-tbody").querySelectorAll("tr[data-row-sys]")) {
+    row.addEventListener("click", () => {
+      const s = data.systems.find((x) => x.id === row.dataset.rowSys);
       if (s) focusSystem(s);
     });
   }
