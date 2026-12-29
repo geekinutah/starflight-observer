@@ -954,6 +954,41 @@ input[type="search"]::placeholder {
   text-align: center;
 }
 
+.gallery-item-redacted {
+  border-color: var(--ega-red);
+}
+
+.gallery-redacted {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  aspect-ratio: 16 / 10;
+  padding: 14px;
+  text-align: center;
+  background: repeating-linear-gradient(
+    -45deg,
+    #180000 0 8px,
+    #0a0000 8px 16px
+  );
+  border: 2px dashed var(--ega-bred);
+}
+
+.redacted-badge {
+  padding: 3px 8px;
+  background: var(--ega-red);
+  color: var(--ega-yellow);
+  font-size: 10px;
+  letter-spacing: 0.08em;
+}
+
+.redacted-note {
+  font-size: 9px;
+  color: var(--ega-lgrey);
+  line-height: 1.5;
+}
+
 /* ---------------- Footer & Native <dialog> ---------------- */
 
 .bridge-footer {

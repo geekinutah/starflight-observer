@@ -431,6 +431,7 @@ def extract_sf2_art():
                 entry["label"] = "TITLE SCREEN (SPLSH.VGA)"
             elif folder == "endpic":
                 entry["label"] = "ENDING SCENE (ENDPIC.VGA)"
+                entry["spoiler"] = True
             elif folder == "port":
                 entry["label"] = "STARPORT CORRIDOR (PORT.RAW)"
             items.append(entry)
@@ -816,6 +817,7 @@ SF2_LANDMARKS = [
     {"name": "STARPORT", "x": 35, "y": 73, "orbit": 1, "era": "both", "spoiler": False, "isStarport": True, "note": "Interstel Starport — home base for Trade Routes of the Cloud Nebula."},
     {"name": "SINGULARITY", "x": 244, "y": 149, "orbit": 0, "era": "both", "spoiler": False, "isSingularity": True, "note": "Temporal anomaly linking the Present and the Past — raise shields before entering."},
     {"name": "PAST DWEENLE", "x": 54, "y": 195, "orbit": 6, "era": "past", "spoiler": True, "note": "Dweenle homeworld in the Past era; trades ancient knowledge for a Nid Berry Bush."},
+    {"name": "PAST UHL", "x": 126, "y": 139, "orbit": 2, "era": "past", "spoiler": True, "note": "Past-only Uhl system (center of the 6 Past-only stars around 126,139) — houses the Past Uhl encounter (ENCOUNTER 22)."},
     {"name": "HALLS OF MEMORY", "x": 131, "y": 219, "orbit": 7, "era": "past", "spoiler": True, "note": "Ancient Leghk archive in the Past era granting the unfinished Uhl Weapon and Data Cube."},
     {"name": "GORZEK", "x": 28, "y": 79, "orbit": 7, "era": "present", "spoiler": True, "note": "Home of Gorzek, who joins the Leghk device to complete the Uhl Weapon."},
     {"name": "UHL STRONGHOLD", "x": 117, "y": 153, "orbit": 2, "era": "present", "spoiler": True, "note": "Stronghold of the Umanu fleet and the Uhl Brain deep inside the Cloud Nebula."},

@@ -205,6 +205,7 @@ function setupControls() {
     renderSensorDeck();
     renderSystemsTable();
     renderXenoTab();
+    renderGalleryTab();
     drawStarmap();
   });
 
@@ -1640,6 +1641,16 @@ function renderGalleryTab() {
       <div class="gallery-grid${wide ? " wide" : ""}">
         ${items.map((it) => {
           const cap = it.label ? `${it.label}` : `#${String(it.idx).padStart(2, "0")} (${it.w}x${it.h})`;
+          if (it.spoiler && !state.spoilers) {
+            return `
+              <div class="gallery-item gallery-item-redacted">
+                <div class="gallery-redacted" role="status">
+                  <span class="redacted-badge">CLASSIFIED — SPOILER</span>
+                  <span class="redacted-note">ENABLE SPOILERS IN THE TOP BAR TO DECLASSIFY</span>
+                </div>
+                <div class="gallery-caption">${esc(cap)} [LOCKED]</div>
+              </div>`;
+          }
           return `
             <div class="gallery-item">
               <button type="button" class="pixel-art-btn" data-zoom-src="${esc(it.src)}" data-zoom-title="${esc(title)}: ${esc(cap)}">
