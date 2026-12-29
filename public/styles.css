@@ -1003,6 +1003,15 @@ input[type="search"]::placeholder {
   font-size: 10px;
 }
 
+.bridge-footer a {
+  color: var(--ega-bcyan);
+  text-decoration: underline;
+}
+
+.bridge-footer a:hover {
+  color: var(--ega-yellow);
+}
+
 dialog {
   padding: 0;
   border: 3px solid var(--ega-bcyan);
