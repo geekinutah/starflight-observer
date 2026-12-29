@@ -20,12 +20,13 @@ uv run scripts/build_data.py /path/to/starflight-reverse
 
 This generates:
 - `public/fonts/starflight.ttf` & `public/fonts/starflight-display.ttf` (pixel TrueType fonts synthesized from `R2.OVL`)
-- `public/data/sf1.json` & `public/data/sf2.json` (star systems, planets, nebulae, flux routes, vessels, traders, trade maps, creatures, artifacts, elements)
-- `public/assets/sf2/` (decoded PNGs from `SPLSH.VGA`, `ENDPIC.VGA`, `PORT.RAW`, `CPICS.VGA`, `TRPICS.VGA`, `STRPICS.RAW`, `ANIM.RAW`, `STARS.VGA`)
+- `public/data/sf1.json` & `public/data/sf2.json` (star systems, planets, nebulae, flux routes, vessels, traders, trade maps, creatures, artifacts, elements, and exact `COLORT`-remapped colormaps)
+- `public/assets/sf1/` (decoded 1986 PNGs from SF1 `.HYBRID` comm portraits & scenes, `.RUNBIT` crew portraits & `VES-BLT` ship silhouettes, and `ICON1:1` surface icons)
+- `public/assets/sf2/` (decoded 1989 PNGs from `SPLSH.VGA`, `ENDPIC.VGA`, `PORT.RAW`, `CPICS.VGA`, `TRPICS.VGA`, `STRPICS.RAW`, `ANIM.RAW`, `STARS.VGA`, `VESBLT`, and `ICON1:1` through `R2.OVL`'s Mode 13h palette table + `BIGPAL`)
 
 ## Deploying to Cloudflare
 
-Configured for Cloudflare Workers Static Assets (`wrangler.jsonc`):
+Configured for Cloudflare Workers Static Assets (`wrangler.jsonc`) with custom domain `https://starflight-observer.smexagon.io`:
 
 ```sh
 npx wrangler deploy
