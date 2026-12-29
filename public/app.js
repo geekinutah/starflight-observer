@@ -8,13 +8,13 @@ const EGA16 = [
   "#ff5555", "#ff55ff", "#ffff55", "#ffffff",
 ];
 
-// Authentic surface types from PLSET-OV.c & playtest/sf2/planets.py:
-// 1=Gas Giant, 2=Ocean, 3=Frozen, 4=Molten, 5=Rocky
+// Authentic surface types from PLSET-OV.c & ICONP-OV.c PLAN-IC-CASES (verified in-game):
+// 1=Gas Giant (VIOLET), 2=Ocean (BLUE->#55ffff), 3=Frozen (WHITE), 4=Molten (RED), 5=Rocky (BROWN)
 const SURFACE_COLORS = {
-  1: "#ff9200", // Gas Giant
-  2: "#5555ff", // Ocean
-  3: "#55ffff", // Frozen
-  4: "#ff5555", // Molten
+  1: "#aa00aa", // Gas Giant
+  2: "#55ffff", // Ocean
+  3: "#ffffff", // Frozen
+  4: "#aa0000", // Molten
   5: "#aa5500", // Rocky
 };
 
@@ -435,7 +435,7 @@ function drawStarmap() {
   const ph = H - PAD_T - PAD_B;
   const scaleX = (pw / 250) * state.view.zoom;
 
-  ctx.fillStyle = data.game === 2 ? "#1c1c20" : "#000000";
+  ctx.fillStyle = "#000000";
   ctx.fillRect(0, 0, W, H);
 
   ctx.save();
@@ -443,7 +443,7 @@ function drawStarmap() {
   ctx.rect(PAD_L, PAD_T, pw, ph);
   ctx.clip();
 
-  // 1. Nebulae
+  // 1. Nebulae (exact ICONP-OV.c DK-GREEN #00AA00 in both SF1 & SF2!)
   if (state.layers.nebulae) {
     for (const n of data.nebulae) {
       if (data.game === 2 && state.era === "past" && !n.past) continue;
@@ -451,18 +451,14 @@ function drawStarmap() {
       const r = Math.max(4, n.r * scaleX);
       ctx.beginPath();
       ctx.arc(px, py, r, 0, Math.PI * 2);
-      if (data.game === 2) {
-        ctx.fillStyle = state.era === "past" ? "rgba(85, 255, 85, 0.42)" : "rgba(173, 202, 86, 0.78)";
-      } else {
-        ctx.fillStyle = "rgba(0, 170, 170, 0.28)";
-      }
+      ctx.fillStyle = data.game === 2 ? "rgba(0, 170, 0, 0.85)" : "rgba(0, 170, 0, 0.72)";
       ctx.fill();
     }
   }
 
-  // 2. Coordinate grid (every 10 sectors)
+  // 2. Coordinate grid (subtle dark grid over authentic black space)
   if (state.layers.grid) {
-    ctx.strokeStyle = data.game === 2 ? "#7a2a2a" : "#003355";
+    ctx.strokeStyle = data.game === 2 ? "#1f2430" : "#002844";
     ctx.lineWidth = 1;
     for (let x = 0; x <= 250; x += 10) {
       const [px] = gameToCanvas(x, 0, W, H);
@@ -660,30 +656,40 @@ function drawStarmap() {
 
   ctx.restore();
 
-  // Outer axis ticks & coordinate numbers
+  // Outer axis ticks & coordinate numbers (matching in-game MAP-OV.c WE585 grey ticks every 5 / labels every 25)
   ctx.save();
+  ctx.strokeStyle = "#555555";
+  ctx.lineWidth = 1.5;
   ctx.fillStyle = "#aaaaaa";
   ctx.font = '11px "Starflight", monospace';
   ctx.textAlign = "center";
   ctx.textBaseline = "top";
-  const step = state.view.zoom >= 2.2 ? 10 : 20;
-  for (let x = 0; x <= 250; x += step) {
+  const labelStep = state.view.zoom >= 2.2 ? 10 : 25;
+  for (let x = 0; x <= 250; x += 5) {
     const [px] = gameToCanvas(x, 0, W, H);
-    if (px >= PAD_L - 4 && px <= PAD_L + pw + 4) {
-      ctx.fillText(String(x).padStart(3, "0"), px, PAD_T + ph + 7);
-    }
+    if (px < PAD_L || px > PAD_L + pw) continue;
+    const isMaj = x % labelStep === 0;
+    ctx.beginPath();
+    ctx.moveTo(Math.round(px) + 0.5, PAD_T + ph);
+    ctx.lineTo(Math.round(px) + 0.5, PAD_T + ph - (isMaj ? 6 : 3));
+    ctx.stroke();
+    if (isMaj) ctx.fillText(String(x).padStart(3, "0"), px, PAD_T + ph + 7);
   }
   ctx.textAlign = "right";
   ctx.textBaseline = "middle";
-  for (let y = 0; y <= 220; y += step) {
+  for (let y = 0; y <= 220; y += 5) {
     const [, py] = gameToCanvas(0, y, W, H);
-    if (py >= PAD_T - 4 && py <= PAD_T + ph + 4) {
-      ctx.fillText(String(y).padStart(3, "0"), PAD_L - 7, py);
-    }
+    if (py < PAD_T || py > PAD_T + ph) continue;
+    const isMaj = y % labelStep === 0;
+    ctx.beginPath();
+    ctx.moveTo(PAD_L, Math.round(py) + 0.5);
+    ctx.lineTo(PAD_L + (isMaj ? 6 : 3), Math.round(py) + 0.5);
+    ctx.stroke();
+    if (isMaj) ctx.fillText(String(y).padStart(3, "0"), PAD_L - 7, py);
   }
   ctx.restore();
 
-  ctx.strokeStyle = "#00aaaa";
+  ctx.strokeStyle = data.game === 2 ? "#555555" : "#00aaaa";
   ctx.lineWidth = 2;
   ctx.strokeRect(PAD_L, PAD_T, pw, ph);
 }
@@ -1139,7 +1145,7 @@ function renderPlanetPanel() {
   $("planet-body").innerHTML = `
     <div class="planet-visuals">
       <canvas id="planet-globe" class="planet-canvas" width="48" height="48" aria-label="Procedural planet globe"></canvas>
-      <canvas id="planet-mercator" class="planet-canvas" width="96" height="48" aria-label="Procedural planet terrain preview"></canvas>
+      <canvas id="planet-mercator" class="planet-canvas" width="106" height="48" aria-label="Procedural planet terrain preview"></canvas>
     </div>
     <dl class="kv-grid">
       <dt>SURFACE</dt><dd>${esc(p.surface)} (TYPE ${p.surftype})</dd>
@@ -1207,14 +1213,14 @@ function drawPlanetArt(planet, cmap) {
     for (let x = 0; x < W; x++) {
       let v = (grid[y * W + x] - mn) / (mx - mn || 1);
       if (planet.surftype === 1) {
-        // Gas Giant (surftype 1!) horizontal storm bands
-        v = ((Math.sin((y / H) * Math.PI * 7 + v * 2.2) + 1) / 2);
+        // Gas Giant: thick atmosphere dominated by bright coral/pink band (matches in-game sf2_orbit_gasgiant)
+        v = Math.max(0, Math.min(1, ((Math.sin((y / H) * Math.PI * 5 + v * 1.4) + 1) / 2) * 0.42));
       } else if (planet.surftype === 2) {
-        // Ocean planet: lower elevation bias so blue seas dominate
-        v = Math.max(0, Math.min(1, v * 0.85));
-      } else if (planet.surftype === 5) {
-        // Rocky planet: avoid white snow peaks (top entries in cmap) so only frozen/high-life get white
-        v = 0.14 + v * 0.68;
+        // Ocean planet: lower elevation bias so blue seas dominate, with green/yellow/brown/white continents
+        v = Math.max(0, Math.min(1, (v - 0.12) / 0.88));
+      } else if (planet.surftype === 4) {
+        // Molten planet: deep red lava seas with yellow/coral magma flows and basalt ridges
+        v = Math.max(0, Math.min(1, (v - 0.08) / 0.92));
       }
       const ci = Math.max(0, Math.min(63, Math.floor(v * 63)));
       colorIdx[y * W + x] = pal[ci] & 0x0f;
@@ -1224,11 +1230,20 @@ function drawPlanetArt(planet, cmap) {
   const mc = $("planet-mercator");
   if (mc) {
     const mctx = mc.getContext("2d");
+    mctx.fillStyle = "#000000";
+    mctx.fillRect(0, 0, mc.width, mc.height);
     for (let y = 0; y < H; y++) {
       for (let x = 0; x < W; x++) {
         mctx.fillStyle = EGA16[colorIdx[y * W + x]];
         mctx.fillRect(x, y, 1, 1);
       }
+    }
+    // Authentic Starflight 8-band vertical elevation legend bar on the right (matching in-game LAND-OV map!)
+    const barX = W + 2;
+    for (let band = 0; band < 8; band++) {
+      const col = pal[(7 - band) * 8] & 0x0f;
+      mctx.fillStyle = EGA16[col];
+      mctx.fillRect(barX, band * 6, 8, 6);
     }
   }
 

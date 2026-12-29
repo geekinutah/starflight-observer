@@ -107,16 +107,24 @@ SURFACE_TYPES = {
     5: "Rocky",
 }
 
-# Exact spectral star colors from ICONP-OV.c STAR-IC-CASE
+# Exact spectral star colors from ICONP-OV.c STAR-IC-CASE remapped through COLORT (0x4f6d)
+# Verified directly against live in-game SF2 starmap (sf2_starmap.png):
+#   M -> RED(4)->4 (#AA0000), K -> ORANGE(13)->6 (#AA5500), G -> YELLOW(14)->14 (#FFFF55),
+#   F -> WHITE(15)->15 (#FFFFFF), A -> GREEN(3)->10 (#55FF55),
+#   B -> BLUE(9)->11 (#55FFFF), O -> LT-BLUE(11)->9 (#5555FF)
 SPECTRAL = {
-    ord("O"): {"code": "O", "name": "Blue-White Supergiant", "color": "#55FFFF"},
-    ord("B"): {"code": "B", "name": "Blue Giant",            "color": "#5555FF"},
+    ord("O"): {"code": "O", "name": "Blue-White Supergiant", "color": "#5555FF"},
+    ord("B"): {"code": "B", "name": "Blue Giant",            "color": "#55FFFF"},
     ord("A"): {"code": "A", "name": "Green-White Star",      "color": "#55FF55"},
     ord("F"): {"code": "F", "name": "White Star",            "color": "#FFFFFF"},
     ord("G"): {"code": "G", "name": "Yellow Main Sequence",  "color": "#FFFF55"},
-    ord("K"): {"code": "K", "name": "Orange Dwarf",          "color": "#FF9200"},
-    ord("M"): {"code": "M", "name": "Red Dwarf",             "color": "#FF5555"},
+    ord("K"): {"code": "K", "name": "Orange Dwarf",          "color": "#AA5500"},
+    ord("M"): {"code": "M", "name": "Red Dwarf",             "color": "#AA0000"},
 }
+
+# Exact SF2 COLORT remap (file 0x2c LDPAL(3..7), verified live at 0x4f6d during gameplay)
+# Applied to pp_CMAP by SET-COL -> W9049 -> I>C (starflt2-out/starflt.c:22949)
+SF2_COLORT = [0, 1, 2, 10, 4, 5, 6, 7, 8, 11, 3, 9, 12, 6, 14, 15]
 
 TEMP_NAMES = ("SUBFREEZING", "ARCTIC", "TEMPERATE", "TROPICAL", "SEARING", "INFERNO")
 DENSITY_NAMES = ("NONE", "VERY THIN", "THIN", "MODERATE", "THICK", "VERY THICK")
@@ -1009,7 +1017,12 @@ def build_sf1_json(sf1_art):
     vessels = parse_c_structs(data_h, "vessels")
     elements = parse_c_string_array(data_h, "elements")
     compounds = parse_c_string_array(data_h, "compounds")
-    cmap = parse_c_cmap(data_h)
+    cmap_raw = parse_c_cmap(data_h)
+    # Apply SF2 SET-COL -> W9049 -> I>C (COLORT) remap so cmap[5..9] hold exact hardware EGA/VGA colors!
+    cmap = [
+        [SF2_COLORT[v & 0x0F] for v in row] if idx >= 5 else row
+        for idx, row in enumerate(cmap_raw)
+    ]
 
     sprite_map = extract_sf1_vessel_sprites(vessels)
     clean_vessels = []
@@ -1145,7 +1158,12 @@ def build_sf2_json(art_manifest, icons):
     trademaps = parse_c_structs(data_h, "trademaps")
     crewmembers = parse_c_structs(data_h, "crewmembers")
     regions = parse_c_structs(data_h, "regions")
-    cmap = parse_c_cmap(data_h)
+    cmap_raw = parse_c_cmap(data_h)
+    # Apply SF2 SET-COL -> W9049 -> I>C (COLORT) remap so cmap[5..9] hold exact hardware EGA/VGA colors!
+    cmap = [
+        [SF2_COLORT[v & 0x0F] for v in row] if idx >= 5 else row
+        for idx, row in enumerate(cmap_raw)
+    ]
 
     for tm in trademaps:
         tm["legs"] = [v >> 3 for v in tm.get("legs", [])]
