@@ -1017,12 +1017,12 @@ def build_sf1_json(sf1_art):
     vessels = parse_c_structs(data_h, "vessels")
     elements = parse_c_string_array(data_h, "elements")
     compounds = parse_c_string_array(data_h, "compounds")
-    cmap_raw = parse_c_cmap(data_h)
-    # Apply SF2 SET-COL -> W9049 -> I>C (COLORT) remap so cmap[5..9] hold exact hardware EGA/VGA colors!
-    cmap = [
-        [SF2_COLORT[v & 0x0F] for v in row] if idx >= 5 else row
-        for idx, row in enumerate(cmap_raw)
-    ]
+    cmap = parse_c_cmap(data_h)
+    # SF1 SET-COLORMAP copies records 10..14 straight into CMAP (already hardware EGA indices).
+
+    # Hardcoded 48x24 signed heightmap for Earth (species 18, file 0x8a, ORBIT-OV WF0C7)
+    f1 = cw.game_files(1)
+    earthmap = list(struct.unpack("<1152b", f1.file(0x8A)[:1152]))
 
     sprite_map = extract_sf1_vessel_sprites(vessels)
     clean_vessels = []
@@ -1073,7 +1073,7 @@ def build_sf1_json(sf1_art):
             "seed": p["seed"],
             "surftype": surftype,
             "surface": SURFACE_TYPES.get(surftype, "Rocky"),
-            "cmap_row": compute_cmap_row(1, surftype, has_bio),
+            "cmap_row": compute_cmap_row(1, surftype, lseed > 0),
             "mass": pred["mass"],
             "massclass": tpl.get("massclass", 0),
             "lseed": lseed,
@@ -1135,6 +1135,7 @@ def build_sf1_json(sf1_art):
         "elements": elements,
         "compounds": compounds,
         "cmap": cmap,
+        "earthmap": earthmap,
         "art": sf1_art_full,
     }
     p = OUT / "data/sf1.json"

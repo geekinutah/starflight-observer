@@ -1,6 +1,13 @@
 // Starflight Observer — Interstel Galactic Mainframe
 // Pure vanilla ES module, zero runtime dependencies.
 
+import {
+  MERCATOR_WIDTH,
+  MERCATOR_HEIGHT,
+  getPlanetMercatorHeights,
+  heightToColorIndex,
+} from "./mercator.js";
+
 const EGA16 = [
   "#000000", "#0000aa", "#00aa00", "#00aaaa",
   "#aa0000", "#aa00aa", "#aa5500", "#aaaaaa",
@@ -1144,8 +1151,8 @@ function renderPlanetPanel() {
 
   $("planet-body").innerHTML = `
     <div class="planet-visuals">
-      <canvas id="planet-globe" class="planet-canvas" width="48" height="48" aria-label="Procedural planet globe"></canvas>
-      <canvas id="planet-mercator" class="planet-canvas" width="106" height="48" aria-label="Procedural planet terrain preview"></canvas>
+      <canvas id="planet-globe" class="planet-canvas" width="48" height="48" aria-label="Planetary globe"></canvas>
+      <canvas id="planet-mercator" class="planet-canvas" width="106" height="48" aria-label="Planetary Mercator map"></canvas>
     </div>
     <dl class="kv-grid">
       <dt>SURFACE</dt><dd>${esc(p.surface)} (TYPE ${p.surftype})</dd>
@@ -1159,7 +1166,7 @@ function renderPlanetPanel() {
     <div class="tag-row">${tags.join("")}</div>
   `;
 
-  drawPlanetArt(p, data.cmap);
+  drawPlanetArt(p, data);
 
   const jt = $("btn-jump-trader");
   if (jt) {
@@ -1171,75 +1178,38 @@ function renderPlanetPanel() {
   }
 }
 
-// Deterministic seeded procedural EGA planet terrain & globe using Starflight's REAL EGA cmap_row!
-function drawPlanetArt(planet, cmap) {
+// Render Starflight's exact 48x24 Mercator map (from mercator.js) and projected globe.
+function drawPlanetArt(planet, data) {
+  const cmap = data.cmap;
   const rowIdx = planet.cmap_row ?? (cmap.length - 1);
   const pal = (cmap && cmap[rowIdx]) || (cmap && cmap[cmap.length - 1]) || Array.from({ length: 64 }, (_, i) => i % 16);
-  let seed = ((planet.seed || 1) * 2654435761) >>> 0;
-  const rnd = () => {
-    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
-    return seed / 4294967296;
-  };
 
-  const W = 96, H = 48;
-  const grid = new Float32Array(W * H);
-  for (let oct = 0; oct < 4; oct++) {
-    const freq = 4 << oct;
-    const amp = 1 / (1 << oct);
-    const coarse = new Float32Array(freq * freq);
-    for (let i = 0; i < coarse.length; i++) coarse[i] = rnd();
-    for (let y = 0; y < H; y++) {
-      const fy = (y / H) * freq;
-      const y0 = Math.floor(fy) % freq, y1 = (y0 + 1) % freq;
-      const ty = fy - Math.floor(fy);
-      for (let x = 0; x < W; x++) {
-        const fx = (x / W) * freq;
-        const x0 = Math.floor(fx) % freq, x1 = (x0 + 1) % freq;
-        const tx = fx - Math.floor(fx);
-        const a = coarse[y0 * freq + x0] * (1 - tx) + coarse[y0 * freq + x1] * tx;
-        const b = coarse[y1 * freq + x0] * (1 - tx) + coarse[y1 * freq + x1] * tx;
-        grid[y * W + x] += (a * (1 - ty) + b * ty) * amp;
-      }
-    }
+  const heights = getPlanetMercatorHeights(planet, {
+    game: data.game,
+    earthmap: data.earthmap,
+  });
+
+  const colorIdx = new Uint8Array(MERCATOR_WIDTH * MERCATOR_HEIGHT);
+  for (let i = 0; i < heights.length; i++) {
+    colorIdx[i] = heightToColorIndex(heights[i], pal);
   }
 
-  let mn = Infinity, mx = -Infinity;
-  for (let i = 0; i < grid.length; i++) {
-    if (grid[i] < mn) mn = grid[i];
-    if (grid[i] > mx) mx = grid[i];
-  }
-  const colorIdx = new Uint8Array(W * H);
-  for (let y = 0; y < H; y++) {
-    for (let x = 0; x < W; x++) {
-      let v = (grid[y * W + x] - mn) / (mx - mn || 1);
-      if (planet.surftype === 1) {
-        // Gas Giant: thick atmosphere dominated by bright coral/pink band (matches in-game sf2_orbit_gasgiant)
-        v = Math.max(0, Math.min(1, ((Math.sin((y / H) * Math.PI * 5 + v * 1.4) + 1) / 2) * 0.42));
-      } else if (planet.surftype === 2) {
-        // Ocean planet: lower elevation bias so blue seas dominate, with green/yellow/brown/white continents
-        v = Math.max(0, Math.min(1, (v - 0.12) / 0.88));
-      } else if (planet.surftype === 4) {
-        // Molten planet: deep red lava seas with yellow/coral magma flows and basalt ridges
-        v = Math.max(0, Math.min(1, (v - 0.08) / 0.92));
-      }
-      const ci = Math.max(0, Math.min(63, Math.floor(v * 63)));
-      colorIdx[y * W + x] = pal[ci] & 0x0f;
-    }
-  }
-
+  // Mercator map: 48x24 cells drawn at 2x2 px (matching Starflight's .1X2CELL in 160x200 EGA)
+  // Row y = 23 is north (top of canvas), row y = 0 is south (bottom of canvas).
   const mc = $("planet-mercator");
   if (mc) {
     const mctx = mc.getContext("2d");
     mctx.fillStyle = "#000000";
     mctx.fillRect(0, 0, mc.width, mc.height);
-    for (let y = 0; y < H; y++) {
-      for (let x = 0; x < W; x++) {
-        mctx.fillStyle = EGA16[colorIdx[y * W + x]];
-        mctx.fillRect(x, y, 1, 1);
+    for (let y = 0; y < MERCATOR_HEIGHT; y++) {
+      const py = (MERCATOR_HEIGHT - 1 - y) * 2;
+      for (let x = 0; x < MERCATOR_WIDTH; x++) {
+        mctx.fillStyle = EGA16[colorIdx[y * MERCATOR_WIDTH + x]];
+        mctx.fillRect(x * 2, py, 2, 2);
       }
     }
-    // Authentic Starflight 8-band vertical elevation legend bar on the right (matching in-game LAND-OV map!)
-    const barX = W + 2;
+    // Authentic Starflight 8-band vertical elevation legend bar on the right (matching in-game SITE-OV map)
+    const barX = MERCATOR_WIDTH * 2 + 2;
     for (let band = 0; band < 8; band++) {
       const col = pal[(7 - band) * 8] & 0x0f;
       mctx.fillStyle = EGA16[col];
@@ -1247,6 +1217,7 @@ function drawPlanetArt(planet, cmap) {
     }
   }
 
+  // Spherical projection of the same 48x24 Mercator surface
   const gc = $("planet-globe");
   if (gc) {
     const gctx = gc.getContext("2d");
@@ -1266,9 +1237,9 @@ function drawPlanetArt(planet, cmap) {
           gctx.fillRect(px, py, 1, 1);
           continue;
         }
-        const u = Math.floor(((Math.atan2(dx, dz) / (Math.PI * 2)) + 0.5) * W) % W;
-        const v = Math.floor((Math.asin(dy) / Math.PI + 0.5) * (H - 1));
-        gctx.fillStyle = EGA16[colorIdx[v * W + u]];
+        const u = (((Math.floor(((Math.atan2(dx, dz) / (Math.PI * 2)) + 0.5) * MERCATOR_WIDTH)) % MERCATOR_WIDTH) + MERCATOR_WIDTH) % MERCATOR_WIDTH;
+        const v = Math.max(0, Math.min(MERCATOR_HEIGHT - 1, Math.floor((0.5 - Math.asin(dy) / Math.PI) * MERCATOR_HEIGHT)));
+        gctx.fillStyle = EGA16[colorIdx[v * MERCATOR_WIDTH + u]];
         gctx.fillRect(px, py, 1, 1);
       }
     }
