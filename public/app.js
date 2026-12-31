@@ -16,8 +16,9 @@ const EGA16 = [
 ];
 
 // Authentic surface types from PLSET-OV.c & ICONP-OV.c PLAN-IC-CASES (verified in-game):
-// 1=Gas Giant (VIOLET), 2=Ocean (BLUE->#55ffff), 3=Frozen (WHITE), 4=Molten (RED), 5=Rocky (BROWN)
+// 0=Smooth/Crystal (GREY1), 1=Gas Giant (VIOLET), 2=Ocean (BLUE->#55ffff), 3=Frozen (WHITE), 4=Molten (RED), 5=Rocky (BROWN)
 const SURFACE_COLORS = {
+  0: "#aaaaaa", // Smooth (Crystal Planet)
   1: "#aa00aa", // Gas Giant
   2: "#55ffff", // Ocean
   3: "#ffffff", // Frozen
@@ -83,6 +84,18 @@ function elementName(data, idx) {
   if (data.game === 1) return data.elements[idx] || `ELEM #${idx}`;
   const el = data.elements[idx];
   return el ? el.name : `ELEM #${idx}`;
+}
+
+function compoundName(data, idx) {
+  if (!idx || !data.compounds) return "NONE";
+  return data.compounds[idx] || `COMPOUND #${idx}`;
+}
+
+// Exact gravity display formula from SF1/SF2 ANALYZE-OV.c (.GRAV / WF221)
+function formatGravity(mass) {
+  if (!mass) return null;
+  const eff = mass > 0x0320 ? Math.floor(Math.sqrt(mass - 0x0320)) * 10 + 0x0320 : mass;
+  return `${(eff / 100).toFixed(2)} G`;
 }
 
 function artifactName(data, idx) {
@@ -164,16 +177,17 @@ function selectGame(g) {
   const banner = document.querySelector(".port-banner");
   if (banner) banner.src = g === 1 ? "assets/sf1/scenes/tport.png" : "assets/sf2/port/00.png";
 
-  // Select home Starport system: SF1 Arth (125, 100), SF2 Starport (35, 73)
+  // Select home Starport system: SF1 Arth (125, 100) orbit 3, SF2 Starport (35, 73) orbit 8
   const homeX = g === 1 ? 125 : 35;
   const homeY = g === 1 ? 100 : 73;
+  const homeOrbit = g === 1 ? 3 : 8;
   const home =
     data.systems.find((s) => s.x === homeX && s.y === homeY) ||
     data.systems.reduce((best, s) =>
       Math.hypot(s.x - homeX, s.y - homeY) < Math.hypot(best.x - homeX, best.y - homeY) ? s : best
     );
   resetView();
-  selectSystem(home, 1);
+  selectSystem(home, homeOrbit);
 
   renderSystemsTable();
   renderRacesAndVessels();
@@ -1103,13 +1117,14 @@ function renderPlanetPanel() {
     tags.push(`<span class="ega-tag green">LANDABLE</span>`);
   }
 
-  // COLONIZEABLE tag with hover/focus payout tooltip!
-  if (p.colonizable) {
+  // COLONIZABLE tag with hover/focus payout tooltip! (In SF2, CAPTAIN.c rejects logging in the Past era)
+  const isColonizable = p.colonizable && !(data.game === 2 && state.era === "past");
+  if (isColonizable) {
     const payoutStr = `${p.colony_payout.toLocaleString()} ${cur}`;
     const rating = p.colony_optimal ? "OPTIMAL COLONY WORLD" : "SUITABLE FOR COLONIZATION";
     tags.push(`
       <span class="ega-tag yellow has-tooltip" tabindex="0" title="STARPORT PAYOUT: ${payoutStr} (${rating})">
-        COLONIZEABLE
+        COLONIZABLE
         <span class="ega-tooltip" role="tooltip">
           <div class="tooltip-title">STARPORT EVALUATION</div>
           <div>PAYOUT: <strong class="hl">${payoutStr}</strong></div>
@@ -1119,7 +1134,8 @@ function renderPlanetPanel() {
   }
 
   // BIOSIGNATURES tag with hover/focus list of bio!
-  const hasBio = (data.game === 2 && p.bio_ids && p.bio_ids.length > 0) || (data.game === 1 && (p.lseed || p.bioseed));
+  // In SF1, lseed (PLANET+0x04) is the sole indicator of life (Earth has lseed=0, bioseed=0x00c7).
+  const hasBio = (data.game === 2 && p.bio_ids && p.bio_ids.length > 0) || (data.game === 1 && p.lseed > 0);
   if (hasBio) {
     const bioTip = buildBioTooltipHtml(data, p);
     const bioTitle = data.game === 2
@@ -1148,6 +1164,9 @@ function renderPlanetPanel() {
   const warmLbl = TEMP_NAMES[p.warmest] || String(p.warmest);
   const densLbl = DENSITY_NAMES[p.atmodensity] || String(p.atmodensity);
   const wthLbl = WEATHER_NAMES[p.weather] || String(p.weather ?? 0);
+  const atmoComp = compoundName(data, p.atmo);
+  const hydroComp = compoundName(data, p.hydro);
+  const gravStr = formatGravity(p.mass);
 
   $("planet-body").innerHTML = `
     <div class="planet-visuals">
@@ -1156,9 +1175,10 @@ function renderPlanetPanel() {
     </div>
     <dl class="kv-grid">
       <dt>SURFACE</dt><dd>${esc(p.surface)} (TYPE ${p.surftype})</dd>
-      <dt>GRAVITY / MASS</dt><dd>${p.mass ? `${(p.mass / 100).toFixed(2)} G (CLASS ${p.massclass})` : `CLASS ${p.massclass}`}</dd>
+      <dt>GRAVITY / MASS</dt><dd>${gravStr ? `${gravStr} (CLASS ${p.massclass})` : `CLASS ${p.massclass}`}</dd>
       <dt>TEMP RANGE</dt><dd>${coldLbl} .. ${warmLbl}</dd>
-      <dt>ATMOSPHERE</dt><dd>${densLbl} / WEATHER: ${wthLbl}</dd>
+      <dt>ATMOSPHERE</dt><dd>${densLbl}${p.atmo ? ` (${esc(atmoComp)})` : ""} / WEATHER: ${wthLbl}</dd>
+      <dt>HYDROSPHERE</dt><dd>${esc(hydroComp)}</dd>
       <dt>MINERALS</dt><dd>${elems.length ? esc(elems.join(", ")) : '<span class="dim">NONE DETECTED</span>'}</dd>
       <dt>TERRAIN SEED</dt><dd>0x${p.seed.toString(16).padStart(4, "0").toUpperCase()}</dd>
       ${traderRow}

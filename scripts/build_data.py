@@ -98,8 +98,10 @@ SF2_TRPIC_NAMES = {
     18: "NATHRACCH",
 }
 
-# Exact surface types from PLSET-OV.c & playtest/sf2/planets.py
+# Exact surface types from PLSET-OV.c, ANALYZE-OV.c & playtest/sf2/planets.py
+# (surftype 0 is Crystal Planet: ANALYZE-OV prints "UKNOWN", PLSET-OV says "SMOOTH AND FEATURELESS")
 SURFACE_TYPES = {
+    0: "Smooth",
     1: "Gas Giant",
     2: "Ocean",
     3: "Frozen",
@@ -621,14 +623,49 @@ class _Rng:
         return lo + (((hi - lo) & 0xFFFF) * self.frnd() >> 16)
 
 
+# Exact SF1 (SLIPPER) bell-curve filter from starflt1-out/starflt.c (0x4c4c..0x4cb8)
+SF1_SLIPPER_FILTER = 0x2053
+SF1_SLIPPER_CURVE = (
+    0x00, 0x08, 0x10, 0x88, 0x88, 0x89, 0x25, 0x55,
+    0x55, 0x57, 0x75, 0x77, 0x77, 0x7F, 0x7F, 0xFF,
+    0xFF, 0xFE, 0xF7, 0xEE, 0xEE, 0xAE, 0xAE, 0xAA,
+    0xA4, 0xA4, 0x91, 0x11, 0x11, 0x08, 0x10, 0x00,
+)
+
+# Exact SF1 PLSET-OV hydrosphere/atmosphere tables (note TEMPHYDR has 7 entries vs SF2's 8)
+SF1_SUBHYDRO = (1, 2, 3, 4, 0)
+SF1_TEMPHYDR = (5, 6, 7, 8, 0, 5, 5)
+SF1_INFHYDRO = (9, 10, 11, 12, 7, 13, 0)
+SF1_SUBATMO  = (14, 12, 7, 6, 0)
+SF1_TEMPATMO = (15, 16, 17, 15, 18, 19, 20, 0, 15)
+SF1_INFATMO  = (14, 21, 22, 12, 7, 13, 0)
+
+
+def _sf1_slipper(ax: int, peak: int = 0x1E) -> int:
+    """Bit-exact port of SF1's `(SLIPPER)` at 0x4c87 (starflt1-out/starflt.c)."""
+    bx = (ax - peak + 0x80) & 0xFFFF
+    if (bx >> 8) != 0:
+        return 0
+    return (SF1_SLIPPER_FILTER >> (bx & 7)) & SF1_SLIPPER_CURVE[bx >> 3]
+
+
 def _temp_band(d: int) -> int:
     if d in (-2, -1, 0, 1):
         return 2 - d
     return 5 if d < 0 else 0
 
 
-def predict_sf1_planet(x: int, y: int, spectral: str, orbit: int, species: int, tpl: dict) -> dict:
-    """Reproduce Starflight 1 PLSET-OV seeded planet properties + colonization score."""
+def predict_sf1_planet(
+    x: int,
+    y: int,
+    spectral: str,
+    orbit: int,
+    species: int,
+    tpl: dict,
+    *,
+    is_starport: bool = False,
+) -> dict:
+    """Reproduce Starflight 1 PLSET-OV (PLAN-RUL) + CAPTAIN.c colonization score bit-for-bit."""
     rx, ry = x * 8, y * 8
     a = _Rng(ry).frnd()
     b = _Rng(rx).frnd()
@@ -640,24 +677,32 @@ def predict_sf1_planet(x: int, y: int, spectral: str, orbit: int, species: int, 
     lseed = tpl.get("lseed", 0)
     minerals = tpl.get("min", 0)
     if species <= 0x11:
+        # WF094: clear lseed, roll mass (WEDE2), roll minerals via (SLIPPER) with PEAK=0x1e (WF06E)
         lseed = 0
         lo = sf2_planets.LO_MASS[mclass] if mclass < len(sf2_planets.LO_MASS) else 1
         hi = sf2_planets.HI_MASS[mclass] if mclass < len(sf2_planets.HI_MASS) else 100
         mass = r.rrnd(lo, hi)
-        minerals = r.rrnd(0, 256)
+        while True:
+            v = r.rrnd(0, 0x100)
+            if _sf1_slipper(v, 0x1E):
+                minerals = v
+                break
 
-    dist = math.isqrt(((rx - 125) ** 2 & 0xFFFF) + ((ry - 100) ** 2 & 0xFFFF))
+    # WF086 -> WEE46 runs unconditionally (even for species > 0x11) to keep PRNG lockstep
+    dx = (rx - 125) & 0xFFFF
+    dy = (ry - 100) & 0xFFFF
+    dist = math.isqrt(((dx * dx) & 0xFFFF) + ((dy * dy) & 0xFFFF))
     top = min(dist // 10 + 5, 23)
-    if species <= 0x11 or not (tpl.get("element1") or tpl.get("element2") or tpl.get("element3")):
-        els = []
-        for _ in range(3):
+    els = []
+    for _ in range(3):
+        e = r.rrnd(1, top)
+        while e == 6:
             e = r.rrnd(1, top)
-            while e == 6:
-                e = r.rrnd(1, top)
-            els.append(e)
-    else:
-        els = [e for e in (tpl.get("element1", 0), tpl.get("element2", 0), tpl.get("element3", 0)) if e]
+        els.append(e)
+    if species == 0x17:  # Crystal Planet: Endurium only
+        els = [6, 6, 6]
 
+    # WEE92: atmospheric density
     dens = min(mass // 70, 5)
     if dens < 5 and r.rrnd(1, 100) < 50:
         dens += 1
@@ -665,32 +710,56 @@ def predict_sf1_planet(x: int, y: int, spectral: str, orbit: int, species: int, 
         dens -= 1
     if lseed:
         dens = max(dens, 1)
+
+    # WF01C: weather / atmospheric activity
     weather = min(dens, 4)
     if r.rrnd(1, 100) < 50:
         weather -= 1
     weather = max(weather, 0)
 
+    # WEFEA: coldest / warmest temperature bands
     sc = sf2_planets.SPECTRAL.get(spectral, 3)
     cold = _temp_band(orbit - sc)
     warm = _temp_band(orbit - (2 if dens else 4) - sc)
     avg = (warm + cold) // 2
 
-    if lseed:
-        hydro, atmo = 5, 15
-    else:
-        table = sf2_planets.SUBHYDRO if avg == 0 else sf2_planets.INFHYDRO if avg == 5 else sf2_planets.TEMPHYDR
+    def roll_hydro() -> int:
+        table = SF1_SUBHYDRO if avg == 0 else SF1_INFHYDRO if avg == 5 else SF1_TEMPHYDR
+        return table[r.rrnd(0, len(table))]
+
+    def roll_atmo() -> int:
+        table = SF1_SUBATMO if avg == 0 else SF1_INFATMO if avg == 5 else SF1_TEMPATMO
+        return table[r.rrnd(0, len(table))]
+
+    def wf1c8() -> int:
+        if not dens:
+            return 0
         while True:
-            hydro = table[r.rrnd(0, len(table))]
+            val = roll_atmo()
+            if val:
+                return val
+
+    # WF1E6: hydrosphere & atmosphere
+    # Only Earth (0x12) and Heaven (0x22) force water + nitrogen/oxygen.
+    # Other lseed != 0 planets force hydro=5 (water) but still roll random atmosphere via WF1C8!
+    if species in (0x12, 0x22):
+        hydro, atmo = 5, 15
+    elif lseed:
+        hydro = 5
+        while True:
+            atmo = wf1c8()
+            if atmo:
+                break
+    else:
+        while True:
+            hydro = roll_hydro()
             if hydro or surf != 2:
                 break
-        atmo = 0
-        if dens:
-            table = sf2_planets.SUBATMO if avg == 0 else sf2_planets.INFATMO if avg == 5 else sf2_planets.TEMPATMO
-            while not atmo:
-                atmo = table[r.rrnd(0, len(table))]
+        atmo = wf1c8()
 
-    # Exact SF1 colonization rules from playtest/sf1.py colony_value()
+    # Exact SF1 colonization rules from CAPTAIN.c (/LOG-PLAN + WF30E)
     faults = []
+    if is_starport: faults.append("starport")
     if surf == 1: faults.append("gas giant")
     if cold > 3: faults.append("too hot")
     if warm < 2: faults.append("too cold")
@@ -717,6 +786,8 @@ def predict_sf1_planet(x: int, y: int, spectral: str, orbit: int, species: int, 
         "warmest": warm,
         "atmodensity": dens,
         "weather": weather,
+        "atmo": atmo,
+        "hydro": hydro,
         "elements": els,
         "minerals": minerals,
         "colonizable": colonizable,
@@ -755,8 +826,9 @@ def extract_galaxy_extras(game: int):
         off = int(m.group(1), 16)
         nodes[off] = (int(m.group(2), 16), int(m.group(4), 16), int(m.group(5), 16), int(m.group(6), 16))
 
-    # Fixed RUIN (class 0x29) children per planet
+    # Fixed RUIN (class 0x29) and STARPORT (class 0x0c) children per planet
     fixed_ruins: dict[int, list[int]] = {}
+    starport_planets: set[int] = set()
     for off, (sib, child, cls, sp) in nodes.items():
         if cls == 0x20 and child:
             cur = child
@@ -766,6 +838,8 @@ def extract_galaxy_extras(game: int):
                 csib, _, ccls, csp = nodes[cur]
                 if ccls == 0x29:
                     fixed_ruins.setdefault(off, []).append(csp)
+                elif ccls == 0x0C:
+                    starport_planets.add(off)
                 cur = csib
 
     nebulae = []
@@ -792,7 +866,7 @@ def extract_galaxy_extras(game: int):
                 seen_flux.add(key)
                 fluxes.append({"x1": x1, "y1": y1, "x2": x2, "y2": y2})
 
-    return nebulae, fluxes, fixed_ruins
+    return nebulae, fluxes, fixed_ruins, starport_planets
 
 
 # ----------------------------------------------------------- Landmarks & Races
@@ -810,19 +884,19 @@ SF1_RACES = [
 ]
 
 SF1_LANDMARKS = [
-    {"name": "ARTH (STARPORT)", "x": 125, "y": 100, "orbit": 1, "era": "both", "spoiler": False, "note": "Homeworld of the Arth colonists and Interstel Starport."},
-    {"name": "HEAVEN (MECHANS)", "x": 145, "y": 107, "orbit": 4, "era": "both", "spoiler": True, "note": "Mechan-guarded Noah 9 colony site (Planet 4)."},
-    {"name": "EARTH & MARS (SOL)", "x": 215, "y": 86, "orbit": 3, "era": "both", "spoiler": True, "note": "Lost cradle of humanity — Hypercube on Earth (orbit 3), Ring Device on Mars (orbit 4)."},
-    {"name": "NEW SCOTLAND", "x": 180, "y": 124, "orbit": 2, "era": "both", "spoiler": True, "note": "Site of the Rod Device and Captain Harrison's trail."},
-    {"name": "HARRISON'S BASE", "x": 81, "y": 98, "orbit": 1, "era": "both", "spoiler": True, "note": "Captain Harrison's hidden base holding the Velox Ellipsoid."},
-    {"name": "UHLEK BRAIN WORLD", "x": 55, "y": 32, "orbit": 2, "era": "both", "spoiler": True, "note": "Central hive nexus of the Uhlek swarm."},
-    {"name": "AKTERON 6", "x": 165, "y": 84, "orbit": 6, "era": "both", "spoiler": True, "note": "Institute report detailing the true nature of the Crystal Planet."},
-    {"name": "CRYSTAL PLANET", "x": 192, "y": 152, "orbit": 1, "era": "both", "spoiler": True, "note": "The source of the flaring star catastrophe and final mission nexus."},
+    {"name": "ARTH (STARPORT)", "x": 125, "y": 100, "orbit": 3, "era": "both", "spoiler": False, "note": "Homeworld of the Arth colonists and Interstel Starport (Orbit 3)."},
+    {"name": "HEAVEN (MECHANS)", "x": 145, "y": 107, "orbit": 4, "era": "both", "spoiler": True, "note": "Mechan-guarded Noah 9 colony site (Orbit 4)."},
+    {"name": "EARTH & MARS (SOL)", "x": 215, "y": 86, "orbit": 3, "era": "both", "spoiler": True, "note": "Lost cradle of humanity — Hypercube on Earth (Orbit 3), Ring Device on Mars (Orbit 4)."},
+    {"name": "NEW SCOTLAND", "x": 180, "y": 124, "orbit": 3, "era": "both", "spoiler": True, "note": "Site of the Rod Device and Captain Harrison's trail (2nd planet, Orbit 3)."},
+    {"name": "HARRISON'S BASE", "x": 81, "y": 98, "orbit": 1, "era": "both", "spoiler": True, "note": "Captain Harrison's hidden base holding the Velox Ellipsoid (Orbit 1)."},
+    {"name": "UHLEK BRAIN WORLD", "x": 55, "y": 32, "orbit": 4, "era": "both", "spoiler": True, "note": "Central hive nexus of the Uhlek swarm (2nd planet, Orbit 4)."},
+    {"name": "AKTERON 6", "x": 165, "y": 84, "orbit": 8, "era": "both", "spoiler": True, "note": "Institute report detailing the true nature of the Crystal Planet (6th planet, Orbit 8)."},
+    {"name": "CRYSTAL PLANET", "x": 192, "y": 152, "orbit": 5, "era": "both", "spoiler": True, "note": "The source of the flaring star catastrophe and final mission nexus (Orbit 5)."},
 ]
 
 # Verified SF2 landmarks (Starport at 35,73 purple star; Singularity at 244,149; Past landmarks tagged era="past")
 SF2_LANDMARKS = [
-    {"name": "STARPORT", "x": 35, "y": 73, "orbit": 1, "era": "both", "spoiler": False, "isStarport": True, "note": "Interstel Starport — home base for Trade Routes of the Cloud Nebula."},
+    {"name": "STARPORT", "x": 35, "y": 73, "orbit": 8, "era": "both", "spoiler": False, "isStarport": True, "note": "Interstel Starport — home base for Trade Routes of the Cloud Nebula (Orbit 8)."},
     {"name": "SINGULARITY", "x": 244, "y": 149, "orbit": 0, "era": "both", "spoiler": False, "isSingularity": True, "note": "Temporal anomaly linking the Present and the Past — raise shields before entering."},
     {"name": "PAST DWEENLE", "x": 54, "y": 195, "orbit": 6, "era": "past", "spoiler": True, "note": "Dweenle homeworld in the Past era; trades ancient knowledge for a Nid Berry Bush."},
     {"name": "PAST UHL", "x": 126, "y": 139, "orbit": 2, "era": "past", "spoiler": True, "note": "Past-only Uhl system (center of the 6 Past-only stars around 126,139) — houses the Past Uhl encounter (ENCOUNTER 22)."},
@@ -1036,7 +1110,7 @@ def build_sf1_json(sf1_art):
 
     raw_systems = [s for s in parse_c_structs(starsys_h, "starsystem") if s["species"] != -1]
     raw_planets = [p for p in parse_c_structs(starsys_h, "planets") if p["species"] != -1]
-    nebulae, fluxes, fixed_ruins = extract_galaxy_extras(1)
+    nebulae, fluxes, fixed_ruins, starport_planets = extract_galaxy_extras(1)
 
     sys_lookup = {s["instanceoffset"]: s for s in raw_systems}
     by_sys: dict[int, list[dict]] = {}
@@ -1047,7 +1121,10 @@ def build_sf1_json(sf1_art):
         surftype = tpl.get("surftype", 5)
         lseed = tpl.get("lseed", 0)
         bioseed = tpl.get("bioseed", 0)
-        pred = predict_sf1_planet(p["x"], p["y"], sp_code, p["orbit"], p["species"], tpl)
+        is_starport = p["instanceoffset"] in starport_planets
+        pred = predict_sf1_planet(
+            p["x"], p["y"], sp_code, p["orbit"], p["species"], tpl, is_starport=is_starport
+        )
 
         ruin_tags = []
         if tpl.get("ancientruins", 0) > 0:
@@ -1058,10 +1135,11 @@ def build_sf1_json(sf1_art):
             if "ANCIENT RUINS" not in ruin_tags:
                 ruin_tags.append("ANCIENT RUIN SITE")
 
-        has_bio = bool(lseed or bioseed)
+        # In SF1, lseed (PLANET+0x04) is the sole indicator of life (Earth has lseed=0, bioseed=0x00c7).
+        has_bio = bool(lseed > 0)
         bio_summary = []
         if has_bio:
-            bio_summary.append(f"BIOSPHERE DENSITY: {lseed or 'PRESENT'}")
+            bio_summary.append(f"BIOSPHERE DENSITY: {lseed}")
             if bioseed:
                 bio_summary.append(f"ECOSYSTEM SEED: 0x{bioseed:04X}")
             bio_summary.append("PROCEDURAL SF1 FLORA & FAUNA")
@@ -1072,7 +1150,7 @@ def build_sf1_json(sf1_art):
             "species": p["species"],
             "seed": p["seed"],
             "surftype": surftype,
-            "surface": SURFACE_TYPES.get(surftype, "Rocky"),
+            "surface": SURFACE_TYPES.get(surftype, "Unknown"),
             "cmap_row": compute_cmap_row(1, surftype, lseed > 0),
             "mass": pred["mass"],
             "massclass": tpl.get("massclass", 0),
@@ -1088,6 +1166,8 @@ def build_sf1_json(sf1_art):
             "coldest": pred["coldest"],
             "weather": pred["weather"],
             "atmodensity": pred["atmodensity"],
+            "atmo": pred["atmo"],
+            "hydro": pred["hydro"],
             "colonizable": pred["colonizable"],
             "colony_payout": pred["colony_payout"],
             "colony_optimal": pred["colony_optimal"],
@@ -1213,13 +1293,14 @@ def build_sf2_json(art_manifest, icons):
 
     raw_systems = [s for s in parse_c_structs(starsys_h, "starsystem") if s["species"] != -1]
     raw_planets = [p for p in parse_c_structs(starsys_h, "planets") if p["species"] != -1]
-    nebulae, fluxes, fixed_ruins = extract_galaxy_extras(2)
+    nebulae, fluxes, fixed_ruins, starport_planets = extract_galaxy_extras(2)
 
     sys_lookup = {s["instanceoffset"]: s for s in raw_systems}
     by_sys: dict[int, list[dict]] = {}
     for p in raw_planets:
         s = sys_lookup.get(p["starsystemoffset"])
         sp_code = SPECTRAL.get(s["species"], {"code": "G"})["code"] if s else "G"
+        is_present = bool(s["flags"] & 0x01) if s else True
         tpl = planet_templates[p["species"]] if 0 <= p["species"] < len(planet_templates) else {}
         surftype = tpl.get("surftype", 5)
         trader_idx = tpl.get("trader", 0)
@@ -1245,7 +1326,15 @@ def build_sf2_json(art_manifest, icons):
             elif "ANCIENT RUINS" not in ruin_tags:
                 ruin_tags.append("ANCIENT RUIN SITE")
 
-        payout = pred.score * 1000 if pred.colonizable else 0
+        # SF2 CAPTAIN.c (/LOG-PLAN + WF303): Past-only planets (PAST*0x80), Starport's planet,
+        # and gas giants cannot be colonized.
+        colonizable = (
+            pred.colonizable
+            and is_present
+            and (p["instanceoffset"] not in starport_planets)
+            and (surftype != 1)
+        )
+        payout = pred.score * 1000 if colonizable else 0
 
         p_obj = {
             "id": f"0x{p['instanceoffset']:06x}",
@@ -1253,7 +1342,7 @@ def build_sf2_json(art_manifest, icons):
             "species": p["species"],
             "seed": p["seed"],
             "surftype": surftype,
-            "surface": SURFACE_TYPES.get(surftype, "Rocky"),
+            "surface": SURFACE_TYPES.get(surftype, "Unknown"),
             "cmap_row": compute_cmap_row(2, surftype, eco_id > 0),
             "mass": pred.mass,
             "massclass": tpl.get("massclass", 0),
@@ -1268,10 +1357,12 @@ def build_sf2_json(art_manifest, icons):
             "coldest": pred.coldest,
             "weather": pred.weather,
             "atmodensity": pred.density,
+            "atmo": pred.atmo,
+            "hydro": pred.hydro,
             "trader": trader_idx,
-            "colonizable": pred.colonizable,
+            "colonizable": colonizable,
             "colony_payout": payout,
-            "colony_optimal": pred.colonizable and pred.score > 40,
+            "colony_optimal": colonizable and pred.score > 40,
         }
         by_sys.setdefault(p["starsystemoffset"], []).append(p_obj)
 

@@ -177,6 +177,12 @@ a:hover {
   font-size: 16px;
 }
 
+.brand-badge img {
+  display: block;
+  width: 30px;
+  height: 30px;
+}
+
 .brand h1 {
   margin: 0;
   font-family: var(--font-display);
@@ -655,7 +661,7 @@ input[type="search"]::placeholder {
   color: var(--ega-bmagenta);
 }
 
-/* Interactive EGA hover / keyboard-focus tooltip for COLONIZEABLE & BIOSIGNATURES */
+/* Interactive EGA hover / keyboard-focus tooltip for COLONIZABLE & BIOSIGNATURES */
 .has-tooltip {
   position: relative;
   cursor: help;

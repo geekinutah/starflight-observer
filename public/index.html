@@ -3,7 +3,11 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0000aa">
   <title>STARFLIGHT OBSERVER — Interstel Galactic Mainframe</title>
+  <link rel="icon" href="favicon.ico" sizes="any">
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="apple-touch-icon.png">
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
@@ -12,7 +16,9 @@
   <header class="bridge-header">
     <div class="header-top">
       <div class="brand">
-        <span class="brand-badge" aria-hidden="true">IS</span>
+        <span class="brand-badge" aria-hidden="true">
+          <img src="favicon.svg" alt="" width="30" height="30">
+        </span>
         <div>
           <h1 id="main-heading">STARFLIGHT OBSERVER</h1>
           <p class="subtitle">INTERSTEL GALACTIC SURVEY &amp; BRIDGE MAINFRAME</p>
@@ -141,8 +147,8 @@
               <option value="">ALL CLASSES</option>
               <option value="O">O — BLUE-WHITE</option>
               <option value="B">B — BLUE</option>
-              <option value="A">A — WHITE</option>
-              <option value="F">F — YELLOW-WHITE</option>
+              <option value="A">A — GREEN-WHITE</option>
+              <option value="F">F — WHITE</option>
               <option value="G">G — YELLOW</option>
               <option value="K">K — ORANGE</option>
               <option value="M">M — RED</option>
@@ -157,10 +163,11 @@
               <option value="Frozen">FROZEN</option>
               <option value="Molten">MOLTEN</option>
               <option value="Gas Giant">GAS GIANT</option>
+              <option value="Smooth">SMOOTH</option>
             </select>
           </div>
           <button type="button" id="sys-ruins-only" class="chip-btn" aria-pressed="false">RUINS ONLY</button>
-          <button type="button" id="sys-colony-only" class="chip-btn" aria-pressed="false">COLONIZEABLE</button>
+          <button type="button" id="sys-colony-only" class="chip-btn" aria-pressed="false">COLONIZABLE</button>
           <span id="sys-count" class="count-pill">0 SYSTEMS</span>
         </div>
 
